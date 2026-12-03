@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { FAMILIES, writeDataset, type Family } from "./generator/generate.ts";
 
 /** Commands the CLI understands. Later phases fill in the real work behind each one. */
 export const COMMANDS = ["run", "generate", "bench", "serve"] as const;
@@ -38,9 +39,47 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { command: name as Command, flags };
 }
 
+/** Reads an integer flag, with a default and an inclusive range. */
+export function intFlag(flags: ParsedArgs["flags"], name: string, fallback: number, min: number, max: number): number {
+  const raw = flags[name];
+  if (raw === undefined) return fallback;
+  const value = typeof raw === "string" ? Number(raw) : NaN;
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`--${name} must be an integer from ${min} to ${max}, got "${String(raw)}"`);
+  }
+  return value;
+}
+
+function stringFlag(flags: ParsedArgs["flags"], name: string, fallback: string): string {
+  const raw = flags[name];
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string") throw new Error(`--${name} needs a value`);
+  return raw;
+}
+
+function generate(flags: ParsedArgs["flags"]): number {
+  const n = intFlag(flags, "n", 2000, 1, 1_000_000);
+  const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
+  const family = stringFlag(flags, "family", "A");
+  if (!(FAMILIES as readonly string[]).includes(family)) {
+    throw new Error(`Unknown family "${family}". Available: ${FAMILIES.join(", ")}`);
+  }
+  const out = stringFlag(flags, "out", "out/data");
+  const summary = writeDataset({ n, seed, family: family as Family }, out);
+  const mix = Object.entries(summary.counts)
+    .map(([kind, count]) => `${kind} ${count}`)
+    .join(", ");
+  console.log(`Generated ${summary.n} calls (family ${family}, seed ${seed}) in ${summary.ms.toFixed(0)} ms, all schema-valid.`);
+  console.log(`  mix: ${mix}`);
+  console.log(`  ${summary.callsPath}`);
+  console.log(`  ${summary.labelsPath}`);
+  return 0;
+}
+
 /** Entry point. Returns the process exit code so tests can call it directly. */
 export async function main(argv: readonly string[]): Promise<number> {
-  const { command } = parseArgs(argv);
+  const { command, flags } = parseArgs(argv);
+  if (command === "generate") return generate(flags);
   console.log(`voice-agent-audit: "${command}" is not implemented yet (project skeleton).`);
   return 0;
 }

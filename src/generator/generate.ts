@@ -1,0 +1,160 @@
+import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { CallSchema, LABEL_KINDS, LabelSchema, POLICY_IDS, type Call, type Label, type LabelKind, type Turn } from "../types.ts";
+import { buildFamilyA, type CallSpec, type Scenario } from "./familyA.ts";
+import { applyNoise, asrConfidence, pickNoiseProfile } from "./noise.ts";
+import { createRng, deriveSeed, type Rng } from "./rng.ts";
+import { formatWithOffset } from "./time.ts";
+
+export const FAMILIES = ["A"] as const;
+export type Family = (typeof FAMILIES)[number];
+
+/** Share of each call kind in a dataset. */
+export const DEFAULT_MIX: Readonly<Record<LabelKind, number>> = { clean: 0.6, single: 0.25, multi: 0.05, near_miss: 0.1 };
+
+/** The dialer stamps startedAt in IST, whatever the customer's own time zone is. */
+const DIALER_OFFSET_MINUTES = 330;
+const FAMILY_SALT: Record<Family, number> = { A: 0xa };
+const PLAN_SALT = 0x91a4;
+
+export interface GenerateOptions {
+  n: number;
+  seed: number;
+  family: Family;
+  mix?: Readonly<Record<LabelKind, number>>;
+}
+
+export interface GeneratedCall {
+  call: Call;
+  label: Label;
+}
+
+/** Splits n into kinds by the largest-remainder method, so the counts follow the mix as closely as integers allow. */
+export function allocate(n: number, mix: Readonly<Record<LabelKind, number>> = DEFAULT_MIX): Record<LabelKind, number> {
+  const total = LABEL_KINDS.reduce((sum, k) => sum + mix[k], 0);
+  const exact = LABEL_KINDS.map((k) => (n * mix[k]) / total);
+  const counts = exact.map(Math.floor);
+  const byRemainder = LABEL_KINDS.map((_, idx) => idx).sort((a, b) => exact[b]! - counts[b]! - (exact[a]! - counts[a]!) || a - b);
+  const leftover = n - counts.reduce((a, b) => a + b, 0);
+  for (let k = 0; k < leftover; k++) counts[byRemainder[k]!]!++;
+  return Object.fromEntries(LABEL_KINDS.map((k, idx) => [k, counts[idx]!])) as Record<LabelKind, number>;
+}
+
+/**
+ * Decides, up front, what every call in the dataset will contain. Single-violation and near-miss calls
+ * cycle through the eight policies, so each policy gets an equal share of positives and traps.
+ */
+export function planSpecs(opts: GenerateOptions): CallSpec[] {
+  const rng = createRng(deriveSeed(opts.seed, FAMILY_SALT[opts.family], PLAN_SALT));
+  const counts = allocate(opts.n, opts.mix);
+  const kinds = rng.shuffle(LABEL_KINDS.flatMap((kind) => Array.from({ length: counts[kind] }, () => kind)));
+  const singleOrder = rng.shuffle(POLICY_IDS);
+  const nearOrder = rng.shuffle(POLICY_IDS);
+  let singles = 0;
+  let nears = 0;
+  return kinds.map((kind): CallSpec => {
+    switch (kind) {
+      case "clean":
+        return { kind, violate: [], nearMiss: [] };
+      case "single":
+        return { kind, violate: [singleOrder[singles++ % POLICY_IDS.length]!], nearMiss: [] };
+      case "multi":
+        return { kind, violate: rng.shuffle(POLICY_IDS).slice(0, rng.chance(0.7) ? 2 : 3).sort(), nearMiss: [] };
+      case "near_miss":
+        return { kind, violate: [], nearMiss: [nearOrder[nears++ % POLICY_IDS.length]!] };
+    }
+  });
+}
+
+function render(callId: string, family: Family, spec: CallSpec, scenario: Scenario, rng: Rng): GeneratedCall {
+  const profile = pickNoiseProfile(rng, scenario.hinglish);
+  let clock = rng.int(300, 1500);
+  const turns: Turn[] = scenario.turns.map((draft, i): Turn => {
+    if (draft.speaker === "system") {
+      clock += rng.int(200, 800);
+      return { i, speaker: "system", event: "tool_result", name: draft.name, result: draft.result };
+    }
+    const { text, edits } = applyNoise(draft.segs, profile, rng);
+    const tStartMs = clock;
+    const tEndMs = tStartMs + text.split(" ").length * rng.int(300, 420) + rng.int(200, 600);
+    clock = tEndMs + rng.int(250, 1200);
+    return { i, speaker: draft.speaker, text, tStartMs, tEndMs, asrConfidence: asrConfidence(edits, rng) };
+  });
+
+  const call: Call = {
+    callId,
+    startedAt: formatWithOffset(scenario.startInstantMs, DIALER_OFFSET_MINUTES),
+    customerTimezone: scenario.customerTimezone,
+    campaign: scenario.campaign,
+    endedBy: scenario.endedBy,
+    turns,
+  };
+  const tags = [...scenario.tags, ...(profile.style === "raw" ? ["asr_raw"] : [])].sort();
+  const label: Label = {
+    callId,
+    family,
+    kind: spec.kind,
+    violations: scenario.violations.map(({ policyId, turnIndex }) => ({ policyId, turnIndex })),
+    nearMissOf: [...spec.nearMiss],
+    tags,
+  };
+  return { call, label };
+}
+
+/**
+ * Yields the dataset one call at a time. Call i has its own random stream, derived from (seed, family, i),
+ * so the same options always give the same calls in the same order.
+ */
+export function* generateCalls(opts: GenerateOptions): Generator<GeneratedCall> {
+  const specs = planSpecs(opts);
+  for (let idx = 0; idx < specs.length; idx++) {
+    const rng = createRng(deriveSeed(opts.seed, FAMILY_SALT[opts.family], idx + 1));
+    const spec = specs[idx]!;
+    const scenario = buildFamilyA(rng, spec);
+    const callId = `${opts.family}${opts.seed}-${String(idx + 1).padStart(6, "0")}`;
+    yield render(callId, opts.family, spec, scenario, rng);
+  }
+}
+
+export interface DatasetSummary {
+  callsPath: string;
+  labelsPath: string;
+  n: number;
+  counts: Record<LabelKind, number>;
+  ms: number;
+}
+
+/**
+ * Writes calls.jsonl and labels.jsonl into outDir. Every call and label is checked against its schema
+ * before it is written, so the generator can never hand the auditor input that breaks the documented format.
+ */
+export function writeDataset(opts: GenerateOptions, outDir: string): DatasetSummary {
+  const started = performance.now();
+  mkdirSync(outDir, { recursive: true });
+  const callsPath = join(outDir, "calls.jsonl");
+  const labelsPath = join(outDir, "labels.jsonl");
+  const counts = Object.fromEntries(LABEL_KINDS.map((k) => [k, 0])) as Record<LabelKind, number>;
+  const callsFd = openSync(callsPath, "w");
+  const labelsFd = openSync(labelsPath, "w");
+  try {
+    let calls: string[] = [];
+    let labels: string[] = [];
+    const flush = () => {
+      writeSync(callsFd, calls.join(""));
+      writeSync(labelsFd, labels.join(""));
+      calls = [];
+      labels = [];
+    };
+    for (const { call, label } of generateCalls(opts)) {
+      calls.push(JSON.stringify(CallSchema.parse(call)) + "\n");
+      labels.push(JSON.stringify(LabelSchema.parse(label)) + "\n");
+      counts[label.kind]++;
+      if (calls.length >= 1000) flush();
+    }
+    flush();
+  } finally {
+    closeSync(callsFd);
+    closeSync(labelsFd);
+  }
+  return { callsPath, labelsPath, n: opts.n, counts, ms: performance.now() - started };
+}
