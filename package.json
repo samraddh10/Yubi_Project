@@ -1,0 +1,29 @@
+{
+  "name": "voice-agent-audit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Continuous safety and invariant auditing for autonomous voice agents",
+  "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx --env-file-if-exists=.env src/cli.ts",
+    "audit": "node --env-file-if-exists=.env dist/cli.js run",
+    "bench": "node --env-file-if-exists=.env dist/cli.js bench",
+    "serve": "node --env-file-if-exists=.env dist/cli.js serve"
+  },
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "fast-check": "4.11.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

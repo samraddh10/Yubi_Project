@@ -1,0 +1,8 @@
+node_modules/
+dist/
+out/
+.cache/
+coverage/
+.env
+.env.*
+*.log

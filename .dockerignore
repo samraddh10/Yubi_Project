@@ -1,0 +1,8 @@
+# Allowlist: send only what the image needs to the Docker build.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!vitest.config.ts
+!src/
+!tests/
