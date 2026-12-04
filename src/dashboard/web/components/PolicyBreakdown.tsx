@@ -66,7 +66,7 @@ export function PolicyBreakdown({ policies, counters }: { policies: PolicyInfo[]
                   <td className="px-2 py-2.5 text-right tabular-nums text-muted">{fmtInt(r)}</td>
                   <td className="px-2 py-2.5 text-right tabular-nums text-muted">{p.intervene ? fmtInt(counters?.interventionsByPolicy[p.id] ?? 0) : "–"}</td>
                   <td className="hidden px-4 py-2.5 text-right sm:table-cell">
-                    <span className="rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-muted">{p.tier === 0 ? "Rule" : "Semantic"}</span>
+                    <span className="rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-muted">{p.tier === 1 ? "Semantic" : p.semanticBackup ? "Rule + semantic" : "Rule"}</span>
                   </td>
                 </tr>
               );
