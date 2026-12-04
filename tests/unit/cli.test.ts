@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { intFlag, main, parseArgs } from "../../src/cli.ts";
+import { describe, expect, it, vi } from "vitest";
+import { USAGE, intFlag, main, parseArgs } from "../../src/cli.ts";
 
 describe("parseArgs", () => {
   it("defaults to the run command", () => {
@@ -64,6 +64,27 @@ describe("run command", () => {
   it("rejects a missing input file and a bad concurrency", async () => {
     await expect(main(["run", "--input", "no/such/file.jsonl"])).rejects.toThrow(/not found/);
     await expect(main(["run", "--concurrency", "0"])).rejects.toThrow(/--concurrency must be an integer/);
+  });
+
+  it("rejects typos and flags that contradict each other, instead of ignoring them", async () => {
+    await expect(main(["run", "--concurency", "8"])).rejects.toThrow(/Unknown flag --concurency for "run"\. Valid flags: --input, /);
+    await expect(main(["generate", "--generate", "5"])).rejects.toThrow(/Unknown flag --generate for "generate"/);
+    await expect(main(["run", "--input", "calls.jsonl", "--generate", "5"])).rejects.toThrow(/--input cannot be combined with --generate/);
+    await expect(main(["run", "--no-fixtures", "yes"])).rejects.toThrow(/--no-fixtures takes no value/);
+  });
+});
+
+describe("help", () => {
+  it.each([["--help"], ["-h"], ["help"], ["run", "--help"]])("prints usage for %s", async (...argv) => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((s: string) => void lines.push(s));
+    try {
+      expect(await main(argv)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.join("\n")).toBe(USAGE);
+    for (const flag of ["--input", "--generate", "--seed", "--no-fixtures", "--concurrency", "--out", "--n", "--family"]) expect(USAGE).toContain(flag);
   });
 });
 
