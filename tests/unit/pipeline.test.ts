@@ -204,14 +204,14 @@ describe("runPipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "vaa-ingest-"));
     try {
       const lines = fixtureLines("adversarial.jsonl");
-      // About 75 KB per copy of the fixtures, so lines straddle the 64 KB read chunks.
+      // About 59 KB per copy of the fixtures, so the two copies put lines across the 64 KB read chunks.
       const body = [...lines, ...lines.map((l) => l.replace(/"callId":"adv_/, '"callId":"copy_'))].join("\r\n");
       const path = join(dir, "calls.jsonl");
       writeFileSync(path, body);
       const r = await runPipeline([fileSource(path)]);
       expect(r.dlq).toEqual([]);
       expect(r.verdicts).toHaveLength(lines.length * 2);
-      expect(r.verdicts.at(-1)!.callId).toBe("copy_049");
+      expect(r.verdicts.at(-1)!.callId).toBe(`copy_${String(lines.length).padStart(3, "0")}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
