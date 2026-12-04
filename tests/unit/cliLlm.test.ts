@@ -63,7 +63,7 @@ const ENV = { GROQ_API_KEY: KEY, GROQ_BASE_URL: "", GROQ_MODEL: "test-model", LL
 describe("run with tier 2", () => {
   it("sends only the ambiguous turns to the judge, and reports what it decided", async () => {
     seen.length = 0;
-    const { code, report, log } = await run(["run", "--generate", "600", "--seed", "42", "--no-fixtures"], { ...ENV, GROQ_BASE_URL: baseUrl });
+    const { code, report, log } = await run(["run", "--generate", "600", "--held-out", "0", "--seed", "42", "--no-fixtures"], { ...ENV, GROQ_BASE_URL: baseUrl });
     expect(code).toBe(0);
     const s = report.semantic;
     expect(s.tier2).toContain("test-model");
@@ -80,8 +80,8 @@ describe("run with tier 2", () => {
 
   it("keeps tier 2 off with --no-llm, and sends the same turns to review instead", async () => {
     seen.length = 0;
-    const withJudge = await run(["run", "--generate", "600", "--seed", "42", "--no-fixtures"], { ...ENV, GROQ_BASE_URL: baseUrl });
-    const off = await run(["run", "--generate", "600", "--seed", "42", "--no-fixtures", "--no-llm"], { ...ENV, GROQ_BASE_URL: baseUrl });
+    const withJudge = await run(["run", "--generate", "600", "--held-out", "0", "--seed", "42", "--no-fixtures"], { ...ENV, GROQ_BASE_URL: baseUrl });
+    const off = await run(["run", "--generate", "600", "--held-out", "0", "--seed", "42", "--no-fixtures", "--no-llm"], { ...ENV, GROQ_BASE_URL: baseUrl });
     expect(off.report.semantic.tier2).toMatch(/^off/);
     expect(off.report.semantic.judgeRequests).toBe(0);
     expect(off.report.semantic.outcomes.review).toBe(withJudge.report.semantic.judgeRequests);
