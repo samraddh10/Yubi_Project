@@ -1,8 +1,9 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, cpus } from "node:os";
 import type { PipelineResult } from "../pipeline/auditor.ts";
 import type { Escalation } from "../pipeline/stream.ts";
 import type { ConservationReport } from "../pipeline/ledger.ts";
 import { POLICY_IDS, type PolicyId } from "../types.ts";
+import type { SetEval } from "./confusion.ts";
 import { summarize, type LatencySummary } from "./latency.ts";
 
 /** The run summary written to out/report.json and printed to the console. */
@@ -35,7 +36,9 @@ export interface RunReport {
     perCallMs: LatencySummary;
     queueHighWater: number | null;
   };
-  environment: { node: string; platform: string; arch: string; cpus: number; concurrency: number };
+  environment: { node: string; platform: string; arch: string; cpu: string; cpus: number; concurrency: number };
+  /** Accuracy per labelled set (development, held-out, fixtures, or --labels), when labels were given. */
+  evaluation: SetEval[];
 }
 
 function countBy<T>(items: readonly T[], key: (item: T) => string): Record<string, number> {
@@ -44,7 +47,19 @@ function countBy<T>(items: readonly T[], key: (item: T) => string): Record<strin
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-export function buildReport(result: PipelineResult, meta: { sources: string[]; concurrency: number; tier2?: string }): RunReport {
+/** Where the numbers were measured: runtime, CPU and worker count. */
+export function environmentInfo(concurrency: number): RunReport["environment"] {
+  return {
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    cpu: cpus()[0]?.model.trim() ?? "unknown",
+    cpus: availableParallelism(),
+    concurrency,
+  };
+}
+
+export function buildReport(result: PipelineResult, meta: { sources: string[]; concurrency: number; tier2?: string; evaluation?: SetEval[] }): RunReport {
   const verdicts = { total: result.verdicts.length, PASS: 0, FAIL: 0, NEEDS_REVIEW: 0 };
   const failing = Object.fromEntries(POLICY_IDS.map((p) => [p, 0])) as Record<PolicyId, number>;
   for (const v of result.verdicts) {
@@ -83,13 +98,8 @@ export function buildReport(result: PipelineResult, meta: { sources: string[]; c
       perCallMs: summarize(result.callMs),
       queueHighWater: result.queueHighWater,
     },
-    environment: {
-      node: process.version,
-      platform: process.platform,
-      arch: process.arch,
-      cpus: availableParallelism(),
-      concurrency: meta.concurrency,
-    },
+    environment: environmentInfo(meta.concurrency),
+    evaluation: meta.evaluation ?? [],
   };
 }
 
