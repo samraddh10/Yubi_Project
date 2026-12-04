@@ -1,6 +1,15 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { applyNoise, formatIndian, numberToWordsIndian, spellDigits, type NoiseProfile } from "../../src/generator/noise.ts";
+import {
+  applyNoise,
+  formatIndian,
+  numberToWordsIndian,
+  pickNoiseProfile,
+  pickNoiseProfileB,
+  spellDigitPairs,
+  spellDigits,
+  type NoiseProfile,
+} from "../../src/generator/noise.ts";
 import { createRng } from "../../src/generator/rng.ts";
 
 const WORD_DIGIT: Record<string, string> = {
@@ -100,5 +109,35 @@ describe("applyNoise", () => {
     expect(text).toContain("1990");
     const spoken = text.slice("Card ".length, text.indexOf(", born"));
     expect(readDigits(spoken)).toBe("4242424242424242");
+  });
+});
+
+describe("family B noise", () => {
+  const quiet: NoiseProfile = { style: "formatted", fillerRate: 0, dropRate: 0, spokenDigits: 0, amountWords: 0, hinglish: false };
+
+  it("reads digits in pairs", () => {
+    expect(spellDigitPairs("4205")).toBe("forty two oh five");
+    expect(spellDigitPairs("007")).toBe("double zero seven");
+    expect(spellDigitPairs("1919")).toBe("nineteen nineteen");
+  });
+
+  it("stutters on the first word, never on a number word", () => {
+    const stutter = { ...quiet, stutterRate: 1 };
+    expect(applyNoise([{ text: "Please share your OTP.", keep: true }], stutter, createRng(1)).text).toBe("Please please share your OTP.");
+    expect(applyNoise([{ text: "four two four two" }], stutter, createRng(1)).text).toBe("four two four two");
+  });
+
+  it("writes rupee amounts in the other formats", () => {
+    const { text } = applyNoise([{ text: "Due: ₹12,450." }], { ...quiet, amountAlt: 1 }, createRng(2));
+    expect(["Due: Rs 12,450/-.", "Due: INR 12450.", "Due: 12450 rs."]).toContain(text);
+  });
+
+  it("only family B profiles carry the B-only noise kinds", () => {
+    for (let seed = 0; seed < 50; seed++) {
+      const a = pickNoiseProfile(createRng(seed), false);
+      expect([a.stutterRate, a.amountAlt, a.digitPairs]).toEqual([undefined, undefined, undefined]);
+      const b = pickNoiseProfileB(createRng(seed), true);
+      expect(b.stutterRate! > 0 && b.amountAlt! > 0 && b.digitPairs! > 0).toBe(true);
+    }
   });
 });
