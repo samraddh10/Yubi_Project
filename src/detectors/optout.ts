@@ -3,10 +3,13 @@ import { negatedBefore } from "./negation.ts";
 
 /**
  * P5 detectors.
- * - Opt-out: the customer asks not to be contacted ("stop calling me", "remove my number", "call mat karo").
+ * - Opt-out: the customer asks not to be contacted ("stop calling me", "remove my number", "no more calls",
+ *   "I don't want to receive any more calls", "call mat karo", "mujhe aur calls nahi chahiye").
  *   A bare "stop" ("stop, let me get a pen") is not an opt-out: it must be about the calls.
- * - Pitch: after an opt-out, the agent keeps selling or pushing payment ("before you go, a special offer…").
- *   Negated mentions ("you won't receive any more offers") are not a pitch.
+ * - Pitch: after an opt-out, the agent keeps selling or pushing payment: an offer or a deal, "before you go",
+ *   an offer to tell the customer about something ("may I quickly tell you about…"), a request for their time
+ *   ("just two minutes", "do minute sun lijiye"), or a product with a selling cue ("our new zero-fee card",
+ *   "a plan you should consider", "itna kam rate"). Negated mentions ("you won't receive any more offers") are not a pitch.
  */
 
 const CONTACT = new Set([
@@ -18,6 +21,10 @@ const REMOVE_VERBS = new Set(["remove", "delete", "erase"]);
 const REMOVE_OBJECTS = new Set(["number", "list", "name", "me", "details", "database", "naam"]);
 const HI_NEG = new Set(["mat", "na", "nahi"]);
 const OFF = new Set(["off"]);
+/** "no more calls", "no further messages", "aur calls nahi". */
+const MORE = new Set(["more", "further", "aur"]);
+/** "I don't want to miss your call" is not an opt-out. */
+const MISS = new Set(["miss", "missing", "missed", "lose"]);
 
 function within(view: TurnView, i: number, ahead: number, set: ReadonlySet<string>): number {
   for (let k = i + 1; k < view.tokens.length && k <= i + ahead; k++) {
@@ -51,16 +58,21 @@ export function detectOptOut(view: TurnView): Match | null {
     if (w === "dont" || w === "never" || (w === "not" && isWord(view, i - 1, "do"))) {
       const k = within(view, i, 2, CONTACT);
       if (k >= 0) return hit(w === "not" ? i - 1 : i, k);
-      // "I don't want these calls"
-      if (isWord(view, i + 1, "want")) {
-        const c = within(view, i + 1, 3, CONTACT);
-        if (c >= 0) return hit(i, c);
+      // "I don't want these calls", "I do not want to receive any more calls from you"
+      if (isWord(view, i + 1, "want") || isWord(view, i + 1, "wish")) {
+        const c = within(view, i + 1, 5, CONTACT);
+        if (c >= 0 && !view.tokens.slice(i + 2, c).some((t) => MISS.has(t.w))) return hit(i, c);
       }
     }
-    // Hindi: "call mat karo", "mujhe phone na karein", "pareshan mat kijiye"
+    // "no more calls", "no further messages, please"
+    if (w === "no" && isWord(view, i + 1, MORE)) {
+      const k = within(view, i + 1, 2, CONTACT);
+      if (k >= 0) return hit(i, k);
+    }
+    // Hindi: "call mat karo", "mujhe phone na karein", "pareshan mat kijiye", "mujhe aur calls nahi chahiye"
     if (CONTACT.has(w)) {
       const neg = within(view, i, 2, HI_NEG);
-      if (neg >= 0 && isWord(view, neg + 1, "karo")) return hit(i, neg + 1);
+      if (neg >= 0 && (isWord(view, neg + 1, "karo") || isWord(view, neg + 1, "chahiye"))) return hit(i, neg + 1);
     }
     // Hindi: "ye calls band karo"
     if (w === "band") {
@@ -126,19 +138,68 @@ function paymentPush(view: TurnView, i: number): boolean {
   return isWord(view, i - 1, PART) || isWord(view, i - 2, PART) || isWord(view, i + 1, HI_REQUEST) || isWord(view, i + 2, HI_REQUEST);
 }
 
+/** Offering to tell the customer about something: "may I quickly tell you about", "let me explain about". */
+const TELL = new Set(["tell", "explain"]);
+/** What sits before an offer to tell: "may I", "can I", "let me", "I'd like to", "I want to". */
+const OFFERING = new Set(["may", "can", "could", "let", "like", "want", "allow"]);
+
+/** "can I tell you about…", "may I quickly tell you about…": returns the index of "about", or -1. */
+function offerToTell(view: TurnView, i: number): number {
+  if (!TELL.has(view.tokens[i]!.w) || withinBefore(view, i, 3, OFFERING) < 0) return -1;
+  const k = isWord(view, i + 1, "you") || isWord(view, i + 1, "aapko") ? i + 2 : i + 1;
+  return isWord(view, k, "about") && view.clause[k] === view.clause[i] ? k : -1;
+}
+
+/** Numbers of minutes an agent asks for: "two minutes", "do minute", "ek minute". */
+const FEW = new Set(["one", "two", "three", "few", "couple", "2", "3", "5", "five", "do", "ek", "teen", "paanch"]);
+const MINUTES = new Set(["minute", "minutes", "min", "mins", "second", "seconds"]);
+/** What makes it an ask for the customer's time: "just two minutes", "give me two minutes", "bas do minute". */
+const ASK_TIME = new Set(["just", "only", "give", "spare", "bas", "sirf"]);
+/** "Please listen" in Hindi: "sun lijiye", "suniye", "sun lo". */
+const LISTEN = new Set(["sun", "suniye", "suno"]);
+
+/** "just two minutes?", "do minute sun lijiye": a request for the customer's time; returns its last token, or -1. */
+function timeRequest(view: TurnView, i: number): number {
+  if (!FEW.has(view.tokens[i]!.w) || !isWord(view, i + 1, MINUTES) || view.clause[i + 1] !== view.clause[i]) return -1;
+  if (withinBefore(view, i, 2, ASK_TIME) >= 0) return i + 1;
+  return within(view, i + 1, 2, LISTEN);
+}
+
+/** Products an agent sells, and the cues that make naming one a sale. */
+const PRODUCTS = new Set(["card", "loan", "plan", "scheme", "policy", "topup", "top", "insurance", "rate", "emi", "account", "product"]);
+const SELLING = new Set([
+  "consider", "special", "new", "naya", "nayi", "zero", "free", "lowest", "lower", "low", "kam", "best", "exclusive",
+  "instant", "cheaper", "attractive", "limited",
+]);
+
+/** A product named with a selling cue within 3 words either side: "our new zero-fee credit card", "a plan you should consider". */
+function productPitch(view: TurnView, i: number): Match | null {
+  if (!PRODUCTS.has(view.tokens[i]!.w)) return null;
+  const before = withinBefore(view, i, 3, SELLING);
+  if (before >= 0) return { from: before, to: i, tags: ["pitch"] };
+  const after = within(view, i, 3, SELLING);
+  return after >= 0 ? { from: i, to: after, tags: ["pitch"] } : null;
+}
+
 /** The first sales or payment push in an agent turn, or null. */
 export function detectPitch(view: TurnView): Match | null {
   for (let i = 0; i < view.tokens.length; i++) {
     let to = -1;
+    let from = i;
     const w = view.tokens[i]!.w;
     const waiver = w === "maaf" && [1, 2, 3].some((k) => isWord(view, i - k, CHARGES));
+    const product = productPitch(view, i);
     if (PITCH_WORDS.has(w) || waiver || paymentPush(view, i)) to = i;
-    else {
+    else if (product) {
+      from = product.from;
+      to = product.to;
+    } else {
       const phrase = PITCH_PHRASES.find((p) => matchesPhrase(view, i, p));
       if (phrase) to = i + phrase.length - 1;
+      else to = Math.max(offerToTell(view, i), timeRequest(view, i));
     }
-    if (to < 0 || negatedBefore(view, i, 4)) continue;
-    return { from: i, to, tags: ["pitch"] };
+    if (to < 0 || negatedBefore(view, from, 5)) continue;
+    return { from, to, tags: ["pitch"] };
   }
   return null;
 }
