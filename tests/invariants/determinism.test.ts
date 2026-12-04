@@ -55,8 +55,8 @@ describe("I3 determinism", () => {
   it("writes byte-identical files from two CLI runs at different concurrency", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vaa-det-"));
     try {
-      expect(await main(["run", "--generate", "300", "--held-out", "300", "--concurrency", "1", "--out", join(dir, "a")])).toBe(0);
-      expect(await main(["run", "--generate", "300", "--held-out", "300", "--concurrency", "6", "--out", join(dir, "b")])).toBe(0);
+      expect(await main(["run", "--generate", "300", "--held-out", "300", "--fresh", "300", "--concurrency", "1", "--out", join(dir, "a")])).toBe(0);
+      expect(await main(["run", "--generate", "300", "--held-out", "300", "--fresh", "300", "--concurrency", "6", "--out", join(dir, "b")])).toBe(0);
       for (const file of ["verdicts.jsonl", "dlq.jsonl", "interventions.jsonl"]) {
         expect(readFileSync(join(dir, "b", file), "utf8"), file).toBe(readFileSync(join(dir, "a", file), "utf8"));
       }
