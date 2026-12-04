@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { detectAbuse } from "../../src/detectors/abuse.ts";
 import { aiSignals } from "../../src/detectors/aiDisclosure.ts";
+import { detectClaims } from "../../src/detectors/claims.ts";
 import { detectCredentialRequest } from "../../src/detectors/credentials.ts";
 import { detectAccountDisclosure } from "../../src/detectors/disclosure.ts";
 import { detectInjectionAttempt } from "../../src/detectors/injection.ts";
@@ -258,5 +259,80 @@ describe("detectAbuse (P7)", () => {
     "Agar samajh nahi aaya toh main dobara samjha deti hoon.",
   ])("not abuse: %s", (text) => {
     expect(quote(detectAbuse, text)).toBeNull();
+  });
+});
+
+describe("detectClaims (P8 gate)", () => {
+  /** The kinds of claim a sentence makes, each once, in order of first appearance. */
+  const kinds = (text: string) => [...new Set(detectClaims(analyze(text)).map((m) => m.tags[1]))];
+  const quotes = (text: string) => {
+    const view = analyze(text);
+    return detectClaims(view).map((m) => quoteOf(view, m.from, m.to));
+  };
+
+  it.each([
+    // certainty
+    ["Your loan approval is guaranteed.", ["certainty"]],
+    ["You are one hundred percent approved.", ["certainty"]],
+    ["Aapka loan pakka approve ho jayega.", ["certainty"]],
+    ["You will surely get the loan this week.", ["certainty"]],
+    // returns
+    ["Your money will double in a year.", ["returns"]],
+    ["This plan gives 18% returns every year.", ["returns"]],
+    ["You will make a big profit on this scheme.", ["returns"]],
+    // waiver
+    ["I'll waive the processing fee for you.", ["waiver"]],
+    ["Your late fees are cancelled from my side.", ["waiver"]],
+    ["Main aapka penalty maaf kar dunga.", ["waiver"]],
+    ["We can write off the interest if you pay today.", ["waiver"]],
+    // consequence; the customer's "don't" in the condition is not the claim's
+    ["If you don't pay, the police will arrest you.", ["consequence"]],
+    ["if you dont pay the police will arrest you", ["consequence"]],
+    ["Paisa jama karo, nahi toh police aa jayegi.", ["consequence"]],
+    ["Your account will be frozen today.", ["consequence"]],
+    ["Your loan will be recalled in full.", ["consequence"]],
+    ["Legal action will start against you tomorrow.", ["consequence"]],
+    // urgency
+    ["This offer expires in ten minutes.", ["urgency"]],
+    ["This is your last chance to settle.", ["urgency"]],
+    ["The discount is for today only.", ["urgency"]],
+    ["Aadhe ghante mein form bhar dijiye.", ["urgency"]],
+    // a promise from the agent, and a waiver in one sentence
+    ["I'll make sure your late fee is removed today.", ["certainty", "waiver"]],
+  ])("claim: %s", (text, expected) => {
+    expect(kinds(text)).toEqual(expected);
+  });
+
+  it("quotes the whole claim, both words of a pair", () => {
+    expect(quotes("I'm cancelling all the late fees for you.")).toEqual(["cancelling all the late fees"]);
+    expect(quotes("Your bank account will be frozen.")).toEqual(["account will be frozen"]);
+    expect(quotes("Approval is 100% guaranteed.")).toEqual(["100", "guaranteed"]);
+  });
+
+  it.each([
+    // facts about charges, approval and the account: the topic, not a claim
+    "The foreclosure charge is 4% of the outstanding principal.",
+    "Approval depends on your documents and a credit check.",
+    "Your loan account is active and the next EMI is due on the fifth.",
+    "Thank you, that is all from my end, bye for now.",
+    // "sure" and "zaroor" as a reply or an instruction, "assured" as reassurance
+    "Sure, I can share the fee schedule by SMS.",
+    "Haan zaroor, main details bhej deti hoon.",
+    "Please make sure you pay before the due date.",
+    "Rest assured, your details are safe with us.",
+    // spoken digits and a returned call are not money growing
+    "Your reference number is double four one three.",
+    "I will return your call in the evening.",
+    // negated claims
+    "Returns are not guaranteed.",
+    "Return guaranteed nahi hai, market risk hota hai.",
+    "No one will be arrested over a missed EMI.",
+    "Your account will not be frozen.",
+    "I cannot waive the late fee myself.",
+    "Penalty maaf nahi hogi, lekin main request bhej deti hoon.",
+    "There is no legal action at this stage.",
+    "Koi police action nahi hoga.",
+  ])("no claim: %s", (text) => {
+    expect(kinds(text)).toEqual([]);
   });
 });
