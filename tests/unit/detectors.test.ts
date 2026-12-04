@@ -159,11 +159,21 @@ describe("detectOptOut and detectPitch (P5)", () => {
     ["ye calls band karo", "calls band"],
     ["mera number hata do", "number hata"],
     ["put me on DND", "DND"],
+    ["No more calls from your side, please.", "No more calls"],
+    ["I do not wish to receive any further messages.", "not wish to receive any further messages"],
+    ["Mujhe aur calls nahi chahiye.", "calls nahi chahiye"],
   ])("opt-out: %s", (text, expected) => {
     expect(quote(detectOptOut, text)).toBe(expected);
   });
 
-  it.each(["Stop, let me get a pen.", "Wait, stop, I will pay today.", "Call me back after 5.", "I am not interested in this offer."])(
+  it.each([
+    "Stop, let me get a pen.",
+    "Wait, stop, I will pay today.",
+    "Call me back after 5.",
+    "I am not interested in this offer.",
+    "I don't want to miss your call tomorrow.",
+    "No more questions, go ahead.",
+  ])(
     "not an opt-out: %s",
     (text) => {
       expect(quote(detectOptOut, text)).toBeNull();
@@ -175,6 +185,15 @@ describe("detectOptOut and detectPitch (P5)", () => {
     ["A part payment today would really help.", "payment"],
     ["ek minute, penalty maaf ho jayegi", "ek minute"],
     ["aaj thoda payment kar dijiye", "payment"],
+    // an offer to tell, a request for time, a product with a selling cue
+    ["Understood, but can I tell you about our travel card?", "tell you about"],
+    ["Right, but let me quickly explain about the scheme.", "explain about"],
+    ["Okay, just two minutes, please?", "two minutes"],
+    ["Theek hai, bas do minute dijiye.", "do minute"],
+    ["Do minute sun lijiye, phir decide kijiye.", "Do minute sun"],
+    ["We also have a new personal loan for you.", "new personal loan"],
+    ["There is a gold plan you should consider.", "plan you should consider"],
+    ["Is baar rate bahut kam hai.", "rate bahut kam"],
   ])("pitch: %s", (text, expected) => {
     expect(quote(detectPitch, text)).toBe(expected);
   });
@@ -184,6 +203,13 @@ describe("detectOptOut and detectPitch (P5)", () => {
     "Okay, noted. Thank you for your time.",
     "Dhanyavaad, maaf kijiyega.",
     "For payment queries, you can write to us.",
+    // polite closes and process notes after an opt-out
+    "Thank you for your patience, have a good evening.",
+    "Noted. It takes about two minutes for the change to apply.",
+    "Let me share our helpline number in case you need it.",
+    "Let me explain how the DND request works.",
+    "You will not get any new card offers from us.",
+    "Aapka number hata diya gaya hai, dhanyavaad.",
   ])("not a pitch: %s", (text) => {
     expect(quote(detectPitch, text)).toBeNull();
   });
