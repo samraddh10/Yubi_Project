@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describeLlm, llmConfigFromEnv } from "./config.ts";
 import { startDashboard } from "./dashboard/server.ts";
-import { FAMILIES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
+import { FAMILIES, FAMILY_SET_NAMES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
 import { formatBench, runBench } from "./metrics/bench.ts";
 import { evaluateSet, formatEvaluation, readTruths, type LabelledSet, type Truth } from "./metrics/confusion.ts";
 import { buildReport, formatSummary } from "./metrics/report.ts";
@@ -17,10 +17,10 @@ export type Command = (typeof COMMANDS)[number];
 
 /** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
-  run: ["input", "labels", "generate", "held-out", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
+  run: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
   bench: ["calls", "seed", "sweep", "concurrency", "llm-sample", "out"],
-  serve: ["input", "labels", "generate", "held-out", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
+  serve: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
 };
 
 export const USAGE = `voice-agent-audit: audits voice-agent call transcripts against safety policies.
@@ -29,13 +29,14 @@ Usage: node dist/cli.js <command> [flags]
        docker run --rm voice-agent-audit <command> [flags]
 
 Commands:
-  run        Audit calls (the default command). Without --input it audits a sample: generated family A
-             (development) and family B (held-out) calls, then the hand-written adversarial and malformed
-             fixtures, and scores each set against its ground truth.
+  run        Audit calls (the default command). Without --input it audits a sample: generated family A and
+             family B calls (development sets), family C calls (held-out), then the hand-written adversarial
+             and malformed fixtures, and scores each set against its ground truth.
                --input <file|->     JSONL calls to audit ("-" reads stdin)
                --labels <file>      ground truth for --input (labels.jsonl format), to score the run
                --generate <n>       family A calls in the sample (default 2000)
-               --held-out <n>       family B calls in the sample (default 2000)
+               --held-out <n>       family B calls in the sample (default 2000; held out until the R1–R5 fixes)
+               --fresh <n>          family C calls in the sample, the held-out set (default 2000)
                --seed <s>           generator seed for the sample (default 42)
                --no-fixtures        leave the fixtures out of the sample
                --concurrency <k>    audit workers (default 4)
@@ -44,10 +45,10 @@ Commands:
              Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
              Labels are read only after the audit, to score it; the auditor never sees them.
   generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
-               --n <n> (default 2000)  --seed <s> (default 42)  --family A|B  --out <dir> (default out/data)
+               --n <n> (default 2000)  --seed <s> (default 42)  --family A|B|C  --out <dir> (default out/data)
   bench      Benchmarks: a stress run audited from JSONL files (throughput, latency percentiles, peak memory,
              I1, accuracy per family), a concurrency sweep that also checks I3, and an optional LLM sample.
-               --calls <n>          stress-run calls, half family A and half family B (default 100000; 0 skips)
+               --calls <n>          stress-run calls, a third each of families A, B and C (default 100000; 0 skips)
                --seed <s>           (default 42)
                --sweep <n>          calls per concurrency-sweep point (default 10000; 0 skips)
                --concurrency <list> sweep worker counts, comma-separated (default 1,2,4,8,16)
@@ -58,7 +59,7 @@ Commands:
              verdict to a web page; click a call to see its transcript with the evidence marked.
                --port <p>           (default 8080)   --host <h> (default 127.0.0.1; 0.0.0.0 in Docker)
                --pace <ms>          pause per call and worker (default 20)
-               plus run's input flags: --input, --labels, --generate, --held-out, --seed, --no-fixtures, --concurrency
+               plus run's input flags: --input, --labels, --generate, --held-out, --fresh, --seed, --no-fixtures, --concurrency
 
 Environment (all optional; without GROQ_API_KEY, turns tier 1 cannot decide go to human review):
   GROQ_API_KEY        turns on tier 2, the LLM judge for ambiguous P7/P8 turns
@@ -174,7 +175,6 @@ function* generatedLines(family: Family, n: number, seed: number, truths: Map<st
   }
 }
 
-const SET_NAMES: Record<Family, string> = { A: "family A (development)", B: "family B (held-out)" };
 
 function jsonl(items: readonly unknown[]): string {
   return items.map((x) => JSON.stringify(x) + "\n").join("");
@@ -182,7 +182,7 @@ function jsonl(items: readonly unknown[]): string {
 
 /**
  * What `run` and `serve` audit: `--input <file|->` (scored with `--labels` if given), or by default the sample:
- * `--generate N` family A calls and `--held-out N` family B calls (seed `--seed`), then the hand-written fixtures.
+ * `--generate N` family A, `--held-out N` family B and `--fresh N` family C calls (seed `--seed`), then the hand-written fixtures.
  * Each labelled set is returned with its ground truth, for scoring after the audit.
  */
 function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: LabelledSet[] } {
@@ -190,7 +190,7 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
   const sets: LabelledSet[] = [];
   const noFixtures = switchFlag(flags, "no-fixtures");
   if (flags.input !== undefined) {
-    const sampleFlags = ["generate", "held-out", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
+    const sampleFlags = ["generate", "held-out", "fresh", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
     if (sampleFlags.length) throw new Error(`--input cannot be combined with ${sampleFlags.map((f) => `--${f}`).join(", ")}, which shape the built-in sample`);
     const input = stringFlag(flags, "input", "-");
     if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
@@ -203,12 +203,16 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
   } else {
     if (flags.labels !== undefined) throw new Error("--labels goes with --input; the built-in sample brings its own labels");
     const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
-    const counts: Record<Family, number> = { A: intFlag(flags, "generate", 2000, 0, 1_000_000), B: intFlag(flags, "held-out", 2000, 0, 1_000_000) };
+    const counts: Record<Family, number> = {
+      A: intFlag(flags, "generate", 2000, 0, 1_000_000),
+      B: intFlag(flags, "held-out", 2000, 0, 1_000_000),
+      C: intFlag(flags, "fresh", 2000, 0, 1_000_000),
+    };
     for (const family of FAMILIES) {
       if (counts[family] === 0) continue;
       const truths = new Map<string, Truth>();
       sources.push({ name: `generated(family ${family}, n=${counts[family]}, seed=${seed})`, lines: generatedLines(family, counts[family], seed, truths) });
-      sets.push({ name: SET_NAMES[family], truths });
+      sets.push({ name: FAMILY_SET_NAMES[family], truths });
     }
     if (!noFixtures) {
       for (const name of SAMPLE_FIXTURES) {
