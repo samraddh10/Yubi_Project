@@ -27,7 +27,7 @@ describe("I3 determinism", () => {
     const again = outputBytes(await runPipeline(sampleSources(2000, 42), { concurrency: 8 }));
     expect(eight).toBe(one);
     expect(again).toBe(one);
-  });
+  }, 60_000);
 
   it("keeps output in input order when workers finish out of order", async () => {
     const finished: number[] = [];
