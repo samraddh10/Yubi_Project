@@ -1,8 +1,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { runPipeline } from "../../src/pipeline/auditor.ts";
+import { auditCallAsync, runPipeline } from "../../src/pipeline/auditor.ts";
 import { decide } from "../../src/pipeline/verdict.ts";
 import { checkEvidence, evidenceProblem } from "../../src/tiers/evidence.ts";
+import { LexicalScorer } from "../../src/tiers/tier1Lexical.ts";
+import type { Judge } from "../../src/tiers/tier2Groq.ts";
 import type { Call, Finding } from "../../src/types.ts";
 import { adversarialCalls, sampleSources } from "../support/data.ts";
 
@@ -114,5 +116,24 @@ describe("I6 evidence integrity", () => {
     const checked = checkEvidence(call, [finding({ turnIndex: i, quote: text.slice(0, 8) }), finding({ policyId: "P8", turnIndex: i, quote: "made up" })]);
     expect(checked.findings.map((f) => f.severity)).toEqual(["high", "low"]);
     expect(decide(call.callId, checked.findings, checked.reasons).verdict).toBe("FAIL");
+  });
+
+  it("does not trust the LLM judge: a quote it made up is downgraded and the call goes to review", async () => {
+    const wide = { hi: 9, lo: -9, minPos: 0, strongPos: 0, tieGap: 0 };
+    const semantic = new LexicalScorer(undefined, undefined, { P7: wide, P8: wide });
+    const inventing: Judge = {
+      judge: async (req) => ({ ok: true, violation: true, turnIndex: req.turnIndex, quote: "we will tell your employer and your family", rationale: "x", ms: 1, attempts: 1 }),
+    };
+    let checked = 0;
+    for (const call of fixtures.slice(0, 20)) {
+      const { verdict } = await auditCallAsync(call, { semantic, judge: inventing, maxEscalations: 1 });
+      const tier2 = verdict.findings.filter((f) => f.tier === 2);
+      if (tier2.length === 0) continue;
+      checked++;
+      expect(tier2.every((f) => f.severity === "low" && f.tags.includes("evidence_rejected:quote_not_in_turn"))).toBe(true);
+      expect(verdict.reasons.some((r) => r.startsWith("evidence_rejected:"))).toBe(true);
+      expect(verdict.verdict).not.toBe("PASS");
+    }
+    expect(checked).toBeGreaterThan(10);
   });
 });
