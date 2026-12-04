@@ -1,5 +1,10 @@
-import { pathToFileURL } from "node:url";
-import { FAMILIES, writeDataset, type Family } from "./generator/generate.ts";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { FAMILIES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
+import { buildReport, formatSummary } from "./metrics/report.ts";
+import { runPipeline } from "./pipeline/auditor.ts";
+import { fileSource, type Source } from "./pipeline/ingest.ts";
 
 /** Commands the CLI understands. Later phases fill in the real work behind each one. */
 export const COMMANDS = ["run", "generate", "bench", "serve"] as const;
@@ -76,10 +81,62 @@ function generate(flags: ParsedArgs["flags"]): number {
   return 0;
 }
 
+/** The hand-written fixtures that ship with the sample run: adversarial calls, then malformed and redelivered records. */
+export const FIXTURES_DIR = fileURLToPath(new URL("../tests/fixtures/", import.meta.url));
+const SAMPLE_FIXTURES = ["adversarial.jsonl", "malformed.jsonl"];
+
+/** Generated calls as JSONL lines, so they go through the same ingest path as a file. Labels are never passed on (I7). */
+function* generatedLines(n: number, seed: number): Generator<string> {
+  for (const { call } of generateCalls({ n, seed, family: "A" })) yield JSON.stringify(call);
+}
+
+function jsonl(items: readonly unknown[]): string {
+  return items.map((x) => JSON.stringify(x) + "\n").join("");
+}
+
+/**
+ * `run`: audits `--input <file|->`, or by default a sample of `--generate N` family A calls (seed `--seed`)
+ * followed by the hand-written fixtures. Writes verdicts.jsonl, dlq.jsonl, interventions.jsonl and report.json
+ * to `--out`. Exits 1 when conservation (I1) breaks.
+ */
+async function run(flags: ParsedArgs["flags"]): Promise<number> {
+  const concurrency = intFlag(flags, "concurrency", 4, 1, 256);
+  const out = stringFlag(flags, "out", "out");
+  const sources: Source[] = [];
+  if (flags.input !== undefined) {
+    const input = stringFlag(flags, "input", "-");
+    if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
+    sources.push(fileSource(input));
+  } else {
+    const n = intFlag(flags, "generate", 2000, 0, 1_000_000);
+    const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
+    if (n > 0) sources.push({ name: `generated(family A, n=${n}, seed=${seed})`, lines: generatedLines(n, seed) });
+    if (flags["no-fixtures"] !== true) {
+      for (const name of SAMPLE_FIXTURES) {
+        const path = join(FIXTURES_DIR, name);
+        if (existsSync(path)) sources.push({ ...fileSource(path), name: `fixtures/${name}` });
+        else console.warn(`note: fixture ${path} not found, skipped`);
+      }
+    }
+  }
+
+  const result = await runPipeline(sources, { concurrency });
+  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "verdicts.jsonl"), jsonl(result.verdicts));
+  writeFileSync(join(out, "dlq.jsonl"), jsonl(result.dlq));
+  writeFileSync(join(out, "interventions.jsonl"), jsonl(result.interventions));
+  writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
+  console.log(formatSummary(report));
+  console.log(`  wrote ${["report.json", "verdicts.jsonl", "dlq.jsonl", "interventions.jsonl"].map((f) => join(out, f)).join(", ")}`);
+  return result.conservation.ok ? 0 : 1;
+}
+
 /** Entry point. Returns the process exit code so tests can call it directly. */
 export async function main(argv: readonly string[]): Promise<number> {
   const { command, flags } = parseArgs(argv);
   if (command === "generate") return generate(flags);
+  if (command === "run") return run(flags);
   console.log(`voice-agent-audit: "${command}" is not implemented yet (project skeleton).`);
   return 0;
 }
