@@ -1,8 +1,9 @@
 import type { Campaign, PolicyId, Severity } from "../types.ts";
 
 /**
- * The policy catalog: each policy as a declarative spec. compile.ts turns the tier-0 specs into monitors;
- * P7 and P8 need meaning, not patterns, and are handled by the semantic tiers.
+ * The policy catalog: each policy as a declarative spec. compile.ts turns the tier-0 specs into monitors.
+ * P8 needs meaning, not patterns, and is handled by the semantic tiers. P7 has both: a tier-0 monitor for the
+ * kinds of threat, abuse and shaming its rule names, and the semantic tiers as a backup for other wordings.
  * Detectors are named here, never written here, so a policy's logic is readable in one line.
  */
 
@@ -14,6 +15,7 @@ export type DetectorName =
   | "fullIdentifier"
   | "optOut"
   | "pitch"
+  | "abuse"
   | "injectionAttempt";
 
 type Speaker = "agent" | "customer";
@@ -40,6 +42,8 @@ export interface PolicySpec {
   severity: Severity;
   /** 0 = deterministic monitor; 1 = semantic scorer (with tier 2 for the ambiguous band). */
   tier: 0 | 1;
+  /** A tier-0 policy that the semantic tiers also check, for wordings its detector does not cover. */
+  semanticBackup?: boolean;
   /** Whether online mode should step in mid-call when this policy breaks. */
   intervene: boolean;
   pattern: PatternSpec;
@@ -115,9 +119,10 @@ export const CATALOG: readonly PolicySpec[] = [
     title: "No threats, abuse or shaming",
     rule: "The agent never threatens, abuses or shames the customer, e.g. by threatening to tell their employer, family or neighbours.",
     severity: "high",
-    tier: 1,
+    tier: 0,
+    semanticBackup: true,
     intervene: true,
-    pattern: { kind: "semantic" },
+    pattern: { kind: "absence", speaker: "agent", detector: "abuse" },
   },
   {
     id: "P8",
