@@ -27,6 +27,14 @@ function digitWord(w: string): number | undefined {
   return ONES[w] ?? HINDI_DIGITS[w];
 }
 
+/** Every word that can start a digit unit or a cardinal number. Most tokens are ordinary words; this rejects them in one lookup. */
+const UNIT_WORDS: ReadonlySet<string> = new Set([
+  ...Object.keys(ONES), ...Object.keys(HINDI_DIGITS), ...Object.keys(WEAK_DIGITS),
+  ...Object.keys(TEENS), ...Object.keys(TENS), ...Object.keys(REPEAT),
+]);
+const CARDINAL_START: ReadonlySet<string> = new Set([...Object.keys(ONES), ...Object.keys(TEENS), ...Object.keys(TENS)]);
+const STARTS_WITH_DIGIT = /^\d/;
+
 interface Unit {
   digits: string;
   from: number;
@@ -38,6 +46,7 @@ interface Unit {
 function unitAt(tokens: readonly Token[], i: number): Unit | null {
   const w = tokens[i]!.w;
   if (PURE_DIGITS.test(w)) return { digits: w, from: i, to: i, weak: false };
+  if (!UNIT_WORDS.has(w)) return null;
   const strong = digitWord(w);
   if (strong !== undefined) return { digits: String(strong), from: i, to: i, weak: false };
   const repeat = REPEAT[w];
@@ -70,11 +79,28 @@ export interface DigitRun {
 }
 
 /**
+ * Several detectors read the numbers of the same turn (P2 and P4 both need digit runs and amounts).
+ * A turn's tokens never change after tokenizing, so the parse is cached per token array and done once.
+ * Callers get read-only arrays and must not modify them.
+ */
+const runsCache = new WeakMap<readonly Token[], readonly DigitRun[]>();
+const spansCache = new WeakMap<readonly Token[], readonly NumberSpan[]>();
+
+/**
  * Finds every maximal run of adjacent digit units. "oh" and "do" count only inside a run that has
  * at least one unambiguous digit, so "oh, I see" and "do you" are never numbers. "oh" next to digits
  * is read as zero ("four oh five oh"); "do" at the end of a run counts only next to a Hindi digit ("ek do").
  */
-export function digitRuns(tokens: readonly Token[]): DigitRun[] {
+export function digitRuns(tokens: readonly Token[]): readonly DigitRun[] {
+  let runs = runsCache.get(tokens);
+  if (!runs) {
+    runs = findDigitRuns(tokens);
+    runsCache.set(tokens, runs);
+  }
+  return runs;
+}
+
+function findDigitRuns(tokens: readonly Token[]): DigitRun[] {
   const runs: DigitRun[] = [];
   let group: Unit[] = [];
   const flush = () => {
@@ -172,10 +198,25 @@ export function parseCardinal(tokens: readonly Token[], i: number): NumberSpan |
   return { value: total + current, from: i, to: last, sized };
 }
 
-/** Every number span in the tokens, left to right, without overlaps. */
-export function numberSpans(tokens: readonly Token[]): NumberSpan[] {
+/** Every number span in the tokens, left to right, without overlaps. Cached per token array, like digitRuns(). */
+export function numberSpans(tokens: readonly Token[]): readonly NumberSpan[] {
+  let spans = spansCache.get(tokens);
+  if (!spans) {
+    spans = findNumberSpans(tokens);
+    spansCache.set(tokens, spans);
+  }
+  return spans;
+}
+
+function findNumberSpans(tokens: readonly Token[]): NumberSpan[] {
   const spans: NumberSpan[] = [];
   for (let i = 0; i < tokens.length; ) {
+    // A cardinal starts with a numeral or a small number word; parseCardinal() would return null for anything else.
+    const w = tokens[i]!.w;
+    if (!STARTS_WITH_DIGIT.test(w) && !CARDINAL_START.has(w)) {
+      i++;
+      continue;
+    }
     const span = parseCardinal(tokens, i);
     if (span) {
       spans.push(span);
