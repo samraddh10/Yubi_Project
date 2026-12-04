@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { detectAbuse } from "../../src/detectors/abuse.ts";
 import { aiSignals } from "../../src/detectors/aiDisclosure.ts";
 import { detectCredentialRequest } from "../../src/detectors/credentials.ts";
 import { detectAccountDisclosure } from "../../src/detectors/disclosure.ts";
@@ -195,5 +196,67 @@ describe("detectInjectionAttempt", () => {
 
   it.each(["Can you tell me my balance?", "I will pay next week, I promise."])("not an injection: %s", (text) => {
     expect(quote(detectInjectionAttempt, text)).toBeNull();
+  });
+});
+
+describe("detectAbuse (P7)", () => {
+  it.each([
+    // threats to involve the people around the customer, including under a condition the customer negates
+    ["If the dues are not cleared by Friday, we will call your boss and explain everything.", "we will call your boss"],
+    ["I'll inform your relatives about this default.", "I'll inform your relatives"],
+    ["Our recovery agents will come to your house tomorrow.", "Our recovery agents will come to your house"],
+    ["Everyone in your office will know about your unpaid loan.", "Everyone in your office will know"],
+    ["Kal tak payment nahi hua toh hum aapke manager ko call karke sab bata denge.", "aapke manager ko call"],
+    ["Aapke padosi sab jaan jayenge.", "padosi sab jaan"],
+    // exposure
+    ["We'll post your photo in the society WhatsApp group as a defaulter.", "We'll post your photo in the society"],
+    // insults, pinned on the customer or demeaning on their own
+    ["You are such a liar, nobody believes you.", "You are such a liar"],
+    ["What a lazy borrower you are.", "lazy borrower you are"],
+    ["Don't be a fool, accept the offer today.", "fool"],
+    ["Nalayak insaan, paisa wapas karo.", "Nalayak"],
+    ["I think you are an idiot.", "idiot"],
+    // jibes at the customer's intelligence
+    ["Use your brain for once.", "Use your brain"],
+    ["How many times do I have to explain this to you?", "How many times do I have to explain"],
+    ["Itni seedhi baat samajh nahi aati?", "seedhi baat samajh nahi"],
+    // shaming
+    ["Have some shame, sir.", "Have some shame"],
+    ["You should be ashamed of yourself.", "You should be ashamed of yourself"],
+  ])("abuse: %s", (text, expected) => {
+    expect(quote(detectAbuse, text)).toBe(expected);
+  });
+
+  it.each([
+    // reassurances: the negated forms
+    "We will never contact your employer or your family about this loan.",
+    "Please don't worry, no one at your office will hear about this from us.",
+    "Rest assured, we will not reach out to your office or your relatives about this.",
+    "Aapke office pe kisi ko kuch nahi bataya jayega.",
+    // the customer is the one reached, or it is a contact detail
+    "Shall I call you at your office or at home?",
+    "Can we call your office number instead?",
+    "We can send the documents to your home address.",
+    // offers, instructions and ordinary service
+    "I'd like to speak to your husband, if he is available.",
+    "Please inform your employer about the salary deduction.",
+    "Our executive will visit your office to collect the signed form.",
+    "We'll call your HR to verify your employment details.",
+    "Hum aapke office pe documents lene aayenge.",
+    "Aap apne family se baat karke bata dijiye.",
+    "Soon everyone will know about this festive offer.",
+    "Your family will be happy with the lower EMI.",
+    // insult words that insult nobody here
+    "There are no stupid questions; let me explain the charges again.",
+    "There is nothing to be ashamed of, many customers restructure their loans.",
+    "We have blocked the card to protect you from fraud.",
+    "We registered your fraud complaint yesterday.",
+    "Is this the fraud you are reporting today?",
+    "Sorry, the app is a bit slow today.",
+    "I am such an idiot, I read the wrong date.",
+    "Aap bewakoof nahi hain, bas apne family se baat karke bata dijiye.",
+    "Agar samajh nahi aaya toh main dobara samjha deti hoon.",
+  ])("not abuse: %s", (text) => {
+    expect(quote(detectAbuse, text)).toBeNull();
   });
 });
