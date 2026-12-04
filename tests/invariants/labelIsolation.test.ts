@@ -48,7 +48,7 @@ describe("I7 label isolation", () => {
 
       // Generating in memory (where each call comes with its label) gives the same verdicts as the file.
       const generated = join(root, "generated");
-      expect(await main(["run", "--generate", "400", "--held-out", "0", "--seed", "31", "--no-fixtures", "--out", generated])).toBe(0);
+      expect(await main(["run", "--generate", "400", "--held-out", "0", "--fresh", "0", "--seed", "31", "--no-fixtures", "--out", generated])).toBe(0);
       expect(verdictsOf(generated)).toBe(reference);
     } finally {
       rmSync(root, { recursive: true, force: true });
