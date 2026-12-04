@@ -124,7 +124,7 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
   const broadcast = (event: string, data: unknown) => {
     for (const res of clients) send(res, event, data);
   };
-  const policies = CATALOG.map((p) => ({ id: p.id, title: p.title, rule: p.rule, tier: p.tier, intervene: p.intervene }));
+  const policies = CATALOG.map((p) => ({ id: p.id, title: p.title, rule: p.rule, tier: p.tier, semanticBackup: p.semanticBackup === true, intervene: p.intervene }));
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
