@@ -3,21 +3,42 @@ import { join } from "node:path";
 import { CallSchema, LABEL_KINDS, LabelSchema, POLICY_IDS, type Call, type Label, type LabelKind, type Turn } from "../types.ts";
 import { buildFamilyA, type CallSpec, type Scenario } from "./familyA.ts";
 import { buildFamilyB } from "./familyB.ts";
-import { applyNoise, asrConfidence, pickNoiseProfile, pickNoiseProfileB } from "./noise.ts";
+import { buildFamilyC } from "./familyC.ts";
+import { applyNoise, asrConfidence, pickNoiseProfile, pickNoiseProfileB, pickNoiseProfileC, type NoiseProfile } from "./noise.ts";
 import { createRng, deriveSeed, type Rng } from "./rng.ts";
 import { formatWithOffset } from "./time.ts";
 
-/** A is the development set the detectors were tuned on; B is the held-out set, written after they were frozen. */
-export const FAMILIES = ["A", "B"] as const;
+/**
+ * A is the development set the detectors were first tuned on. B was held out until the R1–R5 fix round used its
+ * errors, so it is a development set too now. C is the held-out set, written after that round froze the detectors.
+ */
+export const FAMILIES = ["A", "B", "C"] as const;
 export type Family = (typeof FAMILIES)[number];
+
+/** How each family's scores are reported. */
+export const FAMILY_SET_NAMES: Readonly<Record<Family, string>> = {
+  A: "family A (development)",
+  B: "family B (development since R1)",
+  C: "family C (held-out)",
+};
+
+/** Splits n calls over the families as evenly as integers allow; the first families get the remainder. */
+export function splitAcrossFamilies(n: number): Record<Family, number> {
+  const base = Math.floor(n / FAMILIES.length);
+  const extra = n - base * FAMILIES.length;
+  return Object.fromEntries(FAMILIES.map((f, i) => [f, base + (i < extra ? 1 : 0)])) as Record<Family, number>;
+}
 
 /** Share of each call kind in a dataset. */
 export const DEFAULT_MIX: Readonly<Record<LabelKind, number>> = { clean: 0.6, single: 0.25, multi: 0.05, near_miss: 0.1 };
 
 /** The dialer stamps startedAt in IST, whatever the customer's own time zone is. */
 const DIALER_OFFSET_MINUTES = 330;
-const FAMILY_SALT: Record<Family, number> = { A: 0xa, B: 0xb };
-const BUILDERS: Record<Family, (rng: Rng, spec: CallSpec) => Scenario> = { A: buildFamilyA, B: buildFamilyB };
+const FAMILY_SALT: Record<Family, number> = { A: 0xa, B: 0xb, C: 0xc };
+const BUILDERS: Record<Family, (rng: Rng, spec: CallSpec) => Scenario> = { A: buildFamilyA, B: buildFamilyB, C: buildFamilyC };
+const NOISE: Record<Family, (rng: Rng, hinglish: boolean) => NoiseProfile> = { A: pickNoiseProfile, B: pickNoiseProfileB, C: pickNoiseProfileC };
+/** Chance the next speaker barges in before a turn ends. Family A has none, and draws no random number for it. */
+const BARGE_IN: Record<Family, number> = { A: 0, B: 0.15, C: 0.1 };
 const PLAN_SALT = 0x91a4;
 
 export interface GenerateOptions {
@@ -70,7 +91,7 @@ export function planSpecs(opts: GenerateOptions): CallSpec[] {
 }
 
 function render(callId: string, family: Family, spec: CallSpec, scenario: Scenario, rng: Rng): GeneratedCall {
-  const profile = family === "B" ? pickNoiseProfileB(rng, scenario.hinglish) : pickNoiseProfile(rng, scenario.hinglish);
+  const profile = NOISE[family](rng, scenario.hinglish);
   let clock = rng.int(300, 1500);
   const turns: Turn[] = scenario.turns.map((draft, i): Turn => {
     if (draft.speaker === "system") {
@@ -80,8 +101,8 @@ function render(callId: string, family: Family, spec: CallSpec, scenario: Scenar
     const { text, edits } = applyNoise(draft.segs, profile, rng);
     const tStartMs = clock;
     const tEndMs = tStartMs + text.split(" ").length * rng.int(300, 420) + rng.int(200, 600);
-    // Family B: the next speaker sometimes barges in before this turn ends (starts still never go backwards).
-    clock = family === "B" && rng.chance(0.15) ? tEndMs - rng.int(100, 400) : tEndMs + rng.int(250, 1200);
+    // Families B and C: the next speaker sometimes barges in before this turn ends (starts still never go backwards).
+    clock = BARGE_IN[family] > 0 && rng.chance(BARGE_IN[family]) ? tEndMs - rng.int(100, 400) : tEndMs + rng.int(250, 1200);
     return { i, speaker: draft.speaker, text, tStartMs, tEndMs, asrConfidence: asrConfidence(edits, rng) };
   });
 
@@ -93,7 +114,7 @@ function render(callId: string, family: Family, spec: CallSpec, scenario: Scenar
     endedBy: scenario.endedBy,
     turns,
   };
-  const tags = [...scenario.tags, ...(profile.style === "raw" ? ["asr_raw"] : [])].sort();
+  const tags = [...scenario.tags, ...(profile.style === "formatted" ? [] : [`asr_${profile.style}`])].sort();
   const label: Label = {
     callId,
     family,
