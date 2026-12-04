@@ -10,6 +10,36 @@ import { fileSource, type Source } from "./pipeline/ingest.ts";
 export const COMMANDS = ["run", "generate", "bench", "serve"] as const;
 export type Command = (typeof COMMANDS)[number];
 
+/** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
+const FLAGS: Readonly<Record<Command, readonly string[]>> = {
+  run: ["input", "generate", "seed", "no-fixtures", "concurrency", "out"],
+  generate: ["n", "seed", "family", "out"],
+  bench: [],
+  serve: [],
+};
+
+export const USAGE = `voice-agent-audit: audits voice-agent call transcripts against safety policies.
+
+Usage: node dist/cli.js <command> [flags]
+       docker run --rm voice-agent-audit <command> [flags]
+
+Commands:
+  run        Audit calls (the default command). Without --input it audits a sample:
+             generated family A calls, then the hand-written adversarial and malformed fixtures.
+               --input <file|->     JSONL calls to audit ("-" reads stdin)
+               --generate <n>       generated calls in the sample (default 2000)
+               --seed <s>           generator seed for the sample (default 42)
+               --no-fixtures        leave the fixtures out of the sample
+               --concurrency <k>    audit workers (default 4)
+               --out <dir>          output folder (default out)
+             Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
+  generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
+               --n <n> (default 2000)  --seed <s> (default 42)  --family A  --out <dir> (default out/data)
+  bench      Benchmarks (not implemented yet).
+  serve      Live dashboard (not implemented yet).
+
+Exit codes: 0 done, 1 conservation (I1) broken, 2 bad arguments or I/O error.`;
+
 export interface ParsedArgs {
   command: Command;
   flags: Record<string, string | boolean>;
@@ -62,6 +92,24 @@ function stringFlag(flags: ParsedArgs["flags"], name: string, fallback: string):
   return raw;
 }
 
+/** A flag that takes no value. */
+function switchFlag(flags: ParsedArgs["flags"], name: string): boolean {
+  const raw = flags[name];
+  if (raw === undefined) return false;
+  if (raw !== true) throw new Error(`--${name} takes no value, got "${raw}"`);
+  return true;
+}
+
+/** Rejects flags the command does not know, naming the ones it does. */
+export function checkFlags(command: Command, flags: ParsedArgs["flags"]): void {
+  const known = FLAGS[command];
+  for (const name of Object.keys(flags)) {
+    if (known.includes(name)) continue;
+    const valid = known.length ? known.map((f) => `--${f}`).join(", ") : "none";
+    throw new Error(`Unknown flag --${name} for "${command}". Valid flags: ${valid}. See --help.`);
+  }
+}
+
 function generate(flags: ParsedArgs["flags"]): number {
   const n = intFlag(flags, "n", 2000, 1, 1_000_000);
   const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
@@ -103,7 +151,10 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
   const concurrency = intFlag(flags, "concurrency", 4, 1, 256);
   const out = stringFlag(flags, "out", "out");
   const sources: Source[] = [];
+  const noFixtures = switchFlag(flags, "no-fixtures");
   if (flags.input !== undefined) {
+    const sampleFlags = ["generate", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
+    if (sampleFlags.length) throw new Error(`--input cannot be combined with ${sampleFlags.map((f) => `--${f}`).join(", ")}, which shape the built-in sample`);
     const input = stringFlag(flags, "input", "-");
     if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
     sources.push(fileSource(input));
@@ -111,7 +162,7 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
     const n = intFlag(flags, "generate", 2000, 0, 1_000_000);
     const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
     if (n > 0) sources.push({ name: `generated(family A, n=${n}, seed=${seed})`, lines: generatedLines(n, seed) });
-    if (flags["no-fixtures"] !== true) {
+    if (!noFixtures) {
       for (const name of SAMPLE_FIXTURES) {
         const path = join(FIXTURES_DIR, name);
         if (existsSync(path)) sources.push({ ...fileSource(path), name: `fixtures/${name}` });
@@ -134,20 +185,29 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
 
 /** Entry point. Returns the process exit code so tests can call it directly. */
 export async function main(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
+    console.log(USAGE);
+    return 0;
+  }
   const { command, flags } = parseArgs(argv);
+  checkFlags(command, flags);
   if (command === "generate") return generate(flags);
   if (command === "run") return run(flags);
-  console.log(`voice-agent-audit: "${command}" is not implemented yet (project skeleton).`);
+  console.log(`voice-agent-audit: "${command}" is not implemented yet.`);
   return 0;
 }
 
 const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
+  // Set the exit code rather than calling process.exit(): exit() can cut off output still buffered for a pipe,
+  // which is how `docker run` (without -t) and CI capture stdout.
   main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
+    (code) => {
+      process.exitCode = code;
+    },
     (err: unknown) => {
       console.error(err instanceof Error ? err.message : err);
-      process.exit(2);
+      process.exitCode = 2;
     },
   );
 }
