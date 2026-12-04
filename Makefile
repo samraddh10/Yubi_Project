@@ -16,11 +16,13 @@ test:
 	docker build --target build -t $(IMAGE):build .
 	docker run --rm $(IMAGE):build npx vitest run
 
+## 100k-call stress run, concurrency sweep (I3 at scale). Add the LLM sample with: make bench BENCH_FLAGS="--llm-sample 140"
 bench: build
-	docker run --rm $(IMAGE) bench
+	docker run --rm --init $(ENV_FLAGS) $(IMAGE) bench $(BENCH_FLAGS)
 
+## Live dashboard on http://localhost:8080 (Ctrl+C to stop).
 dashboard: build
-	docker run --rm -p 8080:8080 $(ENV_FLAGS) $(IMAGE) serve
+	docker run --rm --init -it -p 8080:8080 $(IMAGE) serve --host 0.0.0.0
 
 clean:
 	-docker image rm $(IMAGE) $(IMAGE):build
