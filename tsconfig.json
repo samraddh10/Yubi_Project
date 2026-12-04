@@ -20,5 +20,7 @@
     "outDir": "dist",
     "sourceMap": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // The React dashboard has its own tsconfig (DOM, JSX) and is built by Vite.
+  "exclude": ["src/dashboard/web"]
 }
