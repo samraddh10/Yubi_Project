@@ -6,25 +6,31 @@ import type { Call } from "../types.ts";
  * A call is identified by its callId plus a hash of its validated content:
  * - same callId, same content → a redelivery, audited once;
  * - same callId, different content → a conflict, sent to the DLQ instead of silently picking one.
- * The hash covers the call after validation, so key order, whitespace and unknown fields
- * (e.g. a delivery attempt counter) do not make a redelivery look like a new call.
+ * The hash covers the call after validation, field by field in a fixed order, so key order, whitespace
+ * and unknown fields (e.g. a delivery attempt counter) do not make a redelivery look like a new call.
  */
 
-/** JSON with object keys sorted at every level, so equal values always serialize to the same string. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const keys = Object.keys(record)
-      .filter((k) => record[k] !== undefined)
-      .sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
+/**
+ * Every audited field of a call, in a fixed order. Written out by hand rather than by sorting keys at run time:
+ * it is several times faster, and a unit test fails if a schema field is ever left out.
+ */
+export function canonicalCall(call: Call): string {
+  return JSON.stringify([
+    call.callId,
+    call.startedAt,
+    call.customerTimezone,
+    call.campaign,
+    call.endedBy,
+    call.turns.map((t) =>
+      t.speaker === "system"
+        ? [t.i, t.speaker, t.event, t.name, t.result]
+        : [t.i, t.speaker, t.text, t.tStartMs, t.tEndMs, t.asrConfidence ?? null],
+    ),
+  ]);
 }
 
 export function contentHash(call: Call): string {
-  return createHash("sha256").update(canonicalJson(call)).digest("hex");
+  return createHash("sha256").update(canonicalCall(call)).digest("hex");
 }
 
 export type Delivery = { kind: "new" } | { kind: "duplicate"; firstSeq: number } | { kind: "conflict"; firstSeq: number };
