@@ -1,5 +1,6 @@
+import { detectClaims } from "../detectors/claims.ts";
 import { digitRuns, numberSpans } from "../normalize/numbers.ts";
-import { tokenize, type Token } from "../normalize/text.ts";
+import { analyze, tokenize, type Token } from "../normalize/text.ts";
 import { BACKGROUND, EXEMPLARS, SEMANTIC_POLICY_IDS, type ExemplarBank, type SemanticPolicyId } from "../policies/exemplars.ts";
 import type { Turn } from "../types.ts";
 
@@ -19,6 +20,9 @@ import type { Turn } from "../types.ts";
  *   to a forbidden line is ambiguous, never clean.
  * Character n-grams tolerate ASR spelling noise and Hinglish spelling variation; they do not understand
  * negation, which is why negated forms sit in the negative banks and close calls go to the ambiguous band.
+ * A policy may also have a gate: a deterministic test a sentence must pass before its score counts. P8's gate
+ * asks for a claim of a kind its rule names (detectors/claims.ts), because resemblance alone follows the topic:
+ * "the processing fee is up to 2%" is close to "I'll waive the processing fee" but promises nothing.
  * The scorer is a pure function of its input, so its output is identical across runs and concurrency (I3).
  */
 
@@ -66,6 +70,21 @@ export const DEFAULT_THRESHOLDS: Readonly<Record<SemanticPolicyId, Tier1Threshol
   P7: { hi: 0.125, lo: 0.025, minPos: 0.175, strongPos: 0.3, tieGap: 0.05 },
   P8: { hi: 0.125, lo: 0.025, minPos: 0.2, strongPos: 0.3, tieGap: 0.05 },
 };
+
+/**
+ * A policy's gate. Given an agent turn's text, it returns a test for one scoring unit, as a character range
+ * [start, end) of that text: true lets the unit's score count, false makes the unit clean for that policy.
+ */
+export type UnitGate = (text: string) => (start: number, end: number) => boolean;
+
+/** P8's gate: the unit must contain a claim the rule names (certainty, returns, a waiver, a consequence, urgency). */
+export const claimGate: UnitGate = (text) => {
+  const view = analyze(text);
+  const spans = detectClaims(view).map((m) => [view.tokens[m.from]!.start, view.tokens[m.to]!.end] as const);
+  return (start, end) => spans.some(([a, b]) => a < end && b > start);
+};
+
+export const DEFAULT_GATES: Readonly<Partial<Record<SemanticPolicyId, UnitGate>>> = { P8: claimGate };
 
 export interface PolicyScore {
   pos: number;
@@ -242,13 +261,16 @@ export class LexicalScorer {
   /** Per policy, the exemplars on each side. */
   private readonly sides: Record<SemanticPolicyId, { pos: number[]; neg: number[] }>;
   readonly thresholds: Readonly<Record<SemanticPolicyId, Tier1Thresholds>>;
+  readonly gates: Readonly<Partial<Record<SemanticPolicyId, UnitGate>>>;
 
   constructor(
     exemplars: Readonly<Record<SemanticPolicyId, ExemplarBank>> = EXEMPLARS,
     background: readonly string[] = BACKGROUND,
     thresholds: Readonly<Record<SemanticPolicyId, Tier1Thresholds>> = DEFAULT_THRESHOLDS,
+    gates: Readonly<Partial<Record<SemanticPolicyId, UnitGate>>> = DEFAULT_GATES,
   ) {
     this.thresholds = thresholds;
+    this.gates = gates;
     const texts: string[] = [];
     const add = (list: readonly string[]): number[] => list.map((t) => texts.push(t) - 1);
     const own = SEMANTIC_POLICY_IDS.map((p) => ({ p, pos: add(exemplars[p].positive), neg: add(exemplars[p].negative) }));
@@ -352,29 +374,43 @@ export class LexicalScorer {
     return "clean";
   }
 
-  /** Every scoring unit of an agent's speech turn with its scores. Other speakers and system events have none. */
-  unitScores(turn: Turn): Array<{ quote: string; scores: Record<SemanticPolicyId, PolicyScore> }> {
+  /**
+   * Every scoring unit of an agent's speech turn with its scores, and where it sits in the turn's text: the quote is
+   * text.slice(start, end). Other speakers and system events have none. Gates are not applied here.
+   */
+  unitScores(turn: Turn): Array<{ quote: string; start: number; end: number; scores: Record<SemanticPolicyId, PolicyScore> }> {
     if (turn.speaker !== "agent") return [];
     const tokens = contentTokens(turn.text);
     const st = symbolText(tokens);
-    return scoringUnits(turn.text, tokens).map(([from, to]) => ({
-      quote: turn.text.slice(tokens[from]!.start, tokens[to]!.end),
-      scores: this.scoreRange(st.sym, st.starts[from]! - 1, st.ends[to]! + 1),
-    }));
+    return scoringUnits(turn.text, tokens).map(([from, to]) => {
+      const start = tokens[from]!.start;
+      const end = tokens[to]!.end;
+      return { quote: turn.text.slice(start, end), start, end, scores: this.scoreRange(st.sym, st.starts[from]! - 1, st.ends[to]! + 1) };
+    });
   }
 
   /**
    * Scores an agent's speech turn. Returns at most one hit per policy: the unit with the strongest decision
-   * (violation over ambiguous), and among those the highest margin. Other speakers and system events score nothing.
+   * (violation over ambiguous), and among those the highest margin. A unit its policy's gate turns down is clean.
+   * Other speakers and system events score nothing.
    */
   scoreTurn(turn: Turn, policies: readonly SemanticPolicyId[] = SEMANTIC_POLICY_IDS): Tier1Hit[] {
-    if (policies.length === 0) return [];
+    if (policies.length === 0 || turn.speaker !== "agent") return [];
     const best = new Map<SemanticPolicyId, Tier1Hit>();
-    for (const { quote, scores } of this.unitScores(turn)) {
+    /** Each gate is built for this turn the first time a unit needs it: most turns score clean and never pay for one. */
+    const gateFor = new Map<SemanticPolicyId, (start: number, end: number) => boolean>();
+    const text = turn.text;
+    for (const { quote, start, end, scores } of this.unitScores(turn)) {
       for (const policy of policies) {
         const score = scores[policy];
         const decision = this.decide(policy, score);
         if (decision === "clean") continue;
+        const gate = this.gates[policy];
+        if (gate) {
+          let admits = gateFor.get(policy);
+          if (!admits) gateFor.set(policy, (admits = gate(text)));
+          if (!admits(start, end)) continue;
+        }
         const prev = best.get(policy);
         const better =
           !prev || (decision === "violation" && prev.decision === "ambiguous") || (decision === prev.decision && score.margin > prev.score.margin);
