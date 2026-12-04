@@ -84,7 +84,7 @@ describe("help", () => {
       spy.mockRestore();
     }
     expect(lines.join("\n")).toBe(USAGE);
-    for (const flag of ["--input", "--generate", "--seed", "--no-fixtures", "--concurrency", "--out", "--n", "--family"]) expect(USAGE).toContain(flag);
+    for (const flag of ["--input", "--generate", "--seed", "--no-fixtures", "--concurrency", "--out", "--no-llm", "--n", "--family"]) expect(USAGE).toContain(flag);
   });
 });
 
