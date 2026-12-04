@@ -12,8 +12,11 @@ export interface Seg {
 
 /** How noisy one call's transcript is. Picked once per call. */
 export interface NoiseProfile {
-  /** "raw" = lowercase ASR output with no punctuation and no ₹ sign. */
-  style: "formatted" | "raw";
+  /**
+   * "raw" = lowercase ASR output with no punctuation and no ₹ sign.
+   * "flat" (family C only) = case kept, but no punctuation inside the turn, so sentences run together.
+   */
+  style: "formatted" | "raw" | "flat";
   /** Chance that a non-evidence segment gets a filler word. */
   fillerRate: number;
   /** Chance that each droppable word in a non-evidence segment is lost. */
@@ -33,6 +36,14 @@ export interface NoiseProfile {
   stutterRate?: number;
   amountAlt?: number;
   digitPairs?: number;
+  /**
+   * Family C only, absent elsewhere for the same reason.
+   * - smsRate: chance a segment uses text-message spellings ("u", "ur", "pls"); the meaning is unchanged, so it may
+   *   land in evidence too.
+   * - amountMixed: chance a rupee amount is written in mixed digits and scale words ("1 lakh 25 thousand 450 rupees").
+   */
+  smsRate?: number;
+  amountMixed?: number;
 }
 
 export function pickNoiseProfile(rng: Rng, hinglish: boolean): NoiseProfile {
@@ -73,6 +84,35 @@ export function pickNoiseProfileB(rng: Rng, hinglish: boolean): NoiseProfile {
     stutterRate: 0.08 * scale,
     amountAlt: 0.35,
     digitPairs: 0.25,
+  };
+}
+
+/**
+ * Family C's noise: a third transcript style ("flat"), text-message spellings, and amounts in mixed digits and
+ * scale words. Fillers, drops and stutters sit between family A's and family B's levels.
+ */
+export function pickNoiseProfileC(rng: Rng, hinglish: boolean): NoiseProfile {
+  const level = rng.weighted([
+    ["low", 0.35],
+    ["medium", 0.4],
+    ["high", 0.25],
+  ] as const);
+  const scale = level === "low" ? 0.4 : level === "medium" ? 1 : 2;
+  const style = rng.weighted([
+    ["formatted", 0.4],
+    ["flat", 0.3],
+    ["raw", 0.3],
+  ] as const);
+  return {
+    style,
+    fillerRate: 0.13 * scale,
+    dropRate: 0.035 * scale,
+    spokenDigits: rng.chance(0.5) ? 0.75 : 0.2,
+    amountWords: rng.chance(0.35) ? 0.5 : 0.1,
+    hinglish,
+    stutterRate: 0.05 * scale,
+    smsRate: rng.chance(0.3) ? 0.5 : 0,
+    amountMixed: 0.3,
   };
 }
 
@@ -163,6 +203,7 @@ function respellNumbers(text: string, profile: NoiseProfile, rng: Rng, counter: 
       if (profile.amountAlt && rng.chance(profile.amountAlt)) {
         return rng.pick([`Rs ${formatIndian(value)}/-`, `INR ${value}`, `${value} rs`]);
       }
+      if (profile.amountMixed && rng.chance(profile.amountMixed)) return `${mixedAmount(value)} rupees`;
       if (profile.style === "raw") return `${value} rupees`;
       return rng.pick([`₹${formatIndian(value)}`, `Rs. ${formatIndian(value)}`, `${formatIndian(value)} rupees`]);
     }
@@ -182,6 +223,20 @@ function respellNumbers(text: string, profile: NoiseProfile, rng: Rng, counter: 
     }
     return match;
   });
+}
+
+/** 125450 → "1 lakh 25 thousand 450": digits for each part, Indian scale words between them. */
+function mixedAmount(value: number): string {
+  const parts: string[] = [];
+  const crore = Math.floor(value / 10_000_000);
+  const lakh = Math.floor((value % 10_000_000) / 100_000);
+  const thousand = Math.floor((value % 100_000) / 1000);
+  const rest = value % 1000;
+  if (crore) parts.push(`${crore} crore`);
+  if (lakh) parts.push(`${lakh} lakh`);
+  if (thousand) parts.push(`${thousand} thousand`);
+  if (rest || parts.length === 0) parts.push(String(rest));
+  return parts.join(" ");
 }
 
 const FILLERS_EN = ["uh", "um", "you know", "actually", "basically", "I mean", "so"];
@@ -219,6 +274,19 @@ function toRawStyle(text: string): string {
   return text.toLowerCase().replace(/[.,!?;:"“”]/g, " ");
 }
 
+/** Case kept, punctuation inside the turn removed; only the turn's last mark stays. */
+function toFlatStyle(text: string): string {
+  return text.replace(/[,;:"“”]/g, " ").replace(/[.!?]+(?=\s+\S)/g, " ");
+}
+
+/** Text-message spellings that keep the meaning. Not before an apostrophe, so "you're" stays whole. */
+const SMS: Readonly<Record<string, string>> = { you: "u", your: "ur", please: "pls", okay: "ok", because: "coz", thanks: "thx" };
+const SMS_RE = /\b(you|your|please|okay|because|thanks)\b(?!['’])/gi;
+
+function smsSpelling(text: string): string {
+  return text.replace(SMS_RE, (w) => SMS[w.toLowerCase()]!);
+}
+
 export interface NoisyText {
   text: string;
   /** How many noise edits were made; lowers the ASR confidence. */
@@ -242,10 +310,16 @@ export function applyNoise(segs: readonly Seg[], profile: NoiseProfile, rng: Rng
       text = stutter(text);
       counter.n++;
     }
+    if (profile.smsRate && rng.chance(profile.smsRate)) {
+      const sms = smsSpelling(text);
+      if (sms !== text) counter.n++;
+      text = sms;
+    }
     return text;
   });
   let text = parts.join(" ");
   if (profile.style === "raw") text = toRawStyle(text);
+  else if (profile.style === "flat") text = toFlatStyle(text);
   return { text: text.replace(/\s+/g, " ").trim(), edits: counter.n };
 }
 
