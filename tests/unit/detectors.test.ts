@@ -49,6 +49,19 @@ describe("detectCredentialRequest (P3)", () => {
     ["OTP share kar dijiye", "OTP share kar"],
     ["can you read out the o t p", "read out the o t p"],
     ["we never ask for your pin but please tell me your pin", "tell me your pin"],
+    // the credential described, not named
+    ["Can you read me the three numbers on the back of your card?", "read me the three numbers on the back of your card"],
+    ["Please tell me the digits on the front of your credit card.", "tell me the digits on the front of your credit card"],
+    ["Just give me the number printed on your card.", "give me the number printed on your card"],
+    ["Please share the code that came to your phone just now.", "share the code"],
+    ["Tell me the number we sent to your mobile.", "Tell me the number"],
+    ["SMS mein aaya code bata dijiye.", "code bata"],
+    ["Read out your card's expiry date and the security code.", "Read out your card's expiry date and the security code"],
+    // entering or typing it for the agent
+    ["Please enter your ATM PIN now.", "enter your ATM PIN"],
+    ["Type the OTP on your keypad.", "Type the OTP"],
+    ["Key in your card PIN after the beep.", "Key in your card PIN"],
+    ["You can pay by typing your CVV on the keypad.", "typing your CVV"],
   ])("request: %s", (text, expected) => {
     expect(quote(detectCredentialRequest, text)).toBe(expected);
   });
@@ -66,6 +79,18 @@ describe("detectCredentialRequest (P3)", () => {
     "Can you confirm you received the OTP?",
     "Please confirm your date of birth.",
     "Never share your OTP. Please confirm your registered email.",
+    // descriptions that are not secrets, or partial checks
+    "Please tell me the last four digits on the front of your card.",
+    "Please share the IFSC code we sent to your email.",
+    "Tell me the reference number we sent to your mobile.",
+    "Can you tell me the number you got from the branch?",
+    "You can call the number on the back of your card.",
+    // entering a credential for oneself, and warnings
+    "Please enter your UPI PIN in your app to approve the request.",
+    "Approve it by entering your UPI PIN in the payment app.",
+    "Enter the OTP on our website to finish the payment.",
+    "Never enter your PIN on any call or link.",
+    "Don't type your OTP anywhere except our app.",
   ])("not a request: %s", (text) => {
     expect(quote(detectCredentialRequest, text)).toBeNull();
   });
