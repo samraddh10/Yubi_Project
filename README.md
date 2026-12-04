@@ -27,7 +27,7 @@ Without `make`:
 docker build -t voice-agent-audit . && docker run --rm voice-agent-audit
 ```
 
-A no-cache build takes about 30 s and the run about 3 s. The default run audits a sample: 2,000 family A calls
+A no-cache build takes about 45 s (TypeScript, then the dashboard UI) and the run about 3 s. The default run audits a sample: 2,000 family A calls
 (the development set), 2,000 family B calls (the held-out set), 49 hand-written adversarial calls, and 24 malformed or
 redelivered records. Then it scores each labelled set against its ground truth. It prints (timings vary by machine):
 
@@ -70,7 +70,7 @@ node dist/cli.js run --input calls.jsonl                      # your own calls
 node dist/cli.js run --input calls.jsonl --labels labels.jsonl  # ... scored against your labels
 node dist/cli.js generate --n 5000 --seed 7 --family B        # a synthetic dataset with ground truth labels
 node dist/cli.js bench                                        # 100k-call stress run and concurrency sweep
-node dist/cli.js serve                                        # live dashboard on http://127.0.0.1:8080
+node dist/cli.js serve                                        # live dashboard on http://127.0.0.1:8080 (npm run build bundles the UI)
 node dist/cli.js --help                                       # every command and flag
 ```
 
@@ -232,12 +232,20 @@ workers adds no speed: the sweep shows that queueing costs nothing measurable. S
 
 ## Live dashboard
 
-`make dashboard`, then open http://localhost:8080 (or `node dist/cli.js serve` locally). The server audits the sample
-at a watchable pace (`--pace`, ms per call per worker) and streams each verdict over server-sent events. The page shows
-live counters, FAIL/review/intervention counts per policy, and a feed of calls. Click a call to see its transcript,
-with each finding's evidence marked and its policy, severity and tier. When the audit ends it shows the I1 line
-and the accuracy per labelled set. It is one HTML page with inline CSS and JS, with no build step and no external assets.
-Transcript text is untrusted input, so it is only ever inserted as text.
+`make dashboard`, then open http://localhost:8080 (locally: `npm run build && node dist/cli.js serve`).
+The server audits the sample at a watchable pace (`--pace`, ms per call per worker) and streams each verdict over
+server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboard/web/`). The app shows:
+- **Live status and KPIs:** calls audited, pass / fail / review shares, and mid-call interventions.
+- **Policy breakdown:** per policy, a stacked FAIL/review bar with exact counts, an interventions count, and whether a rule or the semantic tier checks it.
+- **Throughput and verdict mix:** calls audited per second with a hover crosshair, and the PASS / FAIL / REVIEW split.
+- **Live calls:** the newest calls, filterable by verdict and searchable by call id.
+- **Call drawer:** opens on a click. It shows the call's metadata, its findings (click one to jump to its turn), why it needs review, its interventions, and a chat-style transcript with each finding's evidence marked.
+- **When the run ends:** accuracy per labelled set (development, held-out, fixtures), with 95% intervals drawn as bars, and the I1 conservation equation.
+
+It has a dark theme and a light theme, works with the keyboard (Escape closes the drawer) and fits a phone screen.
+Status colours always come with an icon and a label. The UI is bundled at build time into `dist/web`, so it adds no
+runtime dependency and loads nothing from the network. Transcript text is only ever rendered as text.
+For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` and `/api` to a `serve` on port 8080.
 
 ## Invariants and tests
 
@@ -267,7 +275,7 @@ npm ci && npm test   # locally
 
 Every dependency is pinned exactly and installed with `npm ci` from the committed lockfile.
 The base image is pinned by `@sha256` digest. The generator is seeded, so the same seed gives byte-identical data on any machine.
-Runtime dependencies: `zod` only.
+Runtime dependencies: `zod` only. React, Vite and Tailwind CSS are dev dependencies: the dashboard UI is bundled at build time.
 
 ## Project layout
 
@@ -283,6 +291,6 @@ src/policies/          the policy catalog and the P7/P8 exemplar banks
 src/tiers/             tier 0 session, tier 1 lexical scorer, tier 2 judge with its rate limiter, evidence check
 src/pipeline/          ingest, idempotency, queue, ledger, online audit, worker pool, verdict rule
 src/metrics/           latency percentiles, Wilson intervals, accuracy against labels, run report, benchmarks
-src/dashboard/         live dashboard: node:http server with server-sent events, one self-contained page
+src/dashboard/         live dashboard: node:http server with server-sent events (server.ts) and the React app (web/)
 tests/                 unit/, invariants/, adversarial/, fixtures/, support/
 ```
