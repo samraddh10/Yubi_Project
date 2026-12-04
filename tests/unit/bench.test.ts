@@ -29,7 +29,11 @@ describe("bench", () => {
       const r = await runBench({ calls: 300, seed: 5, sweepCalls: 200, concurrencies: [1, 3], outDir: out, llmSample: 6, judge });
       expect(r.stress!.run.conservation.ok).toBe(true);
       expect(r.stress!.run.verdicts.PASS + r.stress!.run.verdicts.FAIL + r.stress!.run.verdicts.NEEDS_REVIEW).toBe(300);
-      expect(r.stress!.evaluation.map((e) => e.calls)).toEqual([150, 150]);
+      expect(r.stress!.evaluation.map((e) => [e.name, e.calls])).toEqual([
+        ["family A (development)", 100],
+        ["family B (development since R1)", 100],
+        ["family C (held-out)", 100],
+      ]);
       expect(r.sweep!.points.map((p) => p.concurrency)).toEqual([1, 3]);
       expect(r.sweep!.deterministic).toBe(true);
 
