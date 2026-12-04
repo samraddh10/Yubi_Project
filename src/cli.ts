@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { describeLlm, llmConfigFromEnv } from "./config.ts";
 import { FAMILIES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
 import { buildReport, formatSummary } from "./metrics/report.ts";
-import { runPipeline } from "./pipeline/auditor.ts";
+import { auditCallAsync, runPipeline, type PipelineOptions } from "./pipeline/auditor.ts";
 import { fileSource, type Source } from "./pipeline/ingest.ts";
+import { createGroqJudge } from "./tiers/tier2Groq.ts";
 
 /** Commands the CLI understands. Later phases fill in the real work behind each one. */
 export const COMMANDS = ["run", "generate", "bench", "serve"] as const;
@@ -12,7 +14,7 @@ export type Command = (typeof COMMANDS)[number];
 
 /** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
-  run: ["input", "generate", "seed", "no-fixtures", "concurrency", "out"],
+  run: ["input", "generate", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
   bench: [],
   serve: [],
@@ -32,11 +34,18 @@ Commands:
                --no-fixtures        leave the fixtures out of the sample
                --concurrency <k>    audit workers (default 4)
                --out <dir>          output folder (default out)
+               --no-llm             keep tier 2 off even when GROQ_API_KEY is set
              Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
   generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
                --n <n> (default 2000)  --seed <s> (default 42)  --family A  --out <dir> (default out/data)
   bench      Benchmarks (not implemented yet).
   serve      Live dashboard (not implemented yet).
+
+Environment (all optional; without GROQ_API_KEY, turns tier 1 cannot decide go to human review):
+  GROQ_API_KEY        turns on tier 2, the LLM judge for ambiguous P7/P8 turns
+  GROQ_MODEL          default openai/gpt-oss-20b
+  LLM_RPM, LLM_TPM, LLM_DAILY_BUDGET, LLM_MAX_WAIT_MS, LLM_TIMEOUT_MS, LLM_MAX_RETRIES,
+  LLM_BREAKER_FAILURES, LLM_MAX_ESCALATIONS_PER_CALL, LLM_MAX_COMPLETION_TOKENS   client-side limits
 
 Exit codes: 0 done, 1 conservation (I1) broken, 2 bad arguments or I/O error.`;
 
@@ -171,8 +180,15 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
     }
   }
 
-  const result = await runPipeline(sources, { concurrency });
-  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency });
+  const llm = switchFlag(flags, "no-llm") ? null : llmConfigFromEnv();
+  const tier2 = describeLlm(llm);
+  let audit: PipelineOptions["audit"];
+  if (llm) {
+    const judge = createGroqJudge(llm);
+    audit = (call) => auditCallAsync(call, { judge, maxEscalations: llm.maxEscalationsPerCall });
+  }
+  const result = await runPipeline(sources, { concurrency, audit });
+  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency, tier2 });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "verdicts.jsonl"), jsonl(result.verdicts));
   writeFileSync(join(out, "dlq.jsonl"), jsonl(result.dlq));
