@@ -1,5 +1,6 @@
 import { availableParallelism } from "node:os";
 import type { PipelineResult } from "../pipeline/auditor.ts";
+import type { Escalation } from "../pipeline/stream.ts";
 import type { ConservationReport } from "../pipeline/ledger.ts";
 import { POLICY_IDS, type PolicyId } from "../types.ts";
 import { summarize, type LatencySummary } from "./latency.ts";
@@ -13,6 +14,18 @@ export interface RunReport {
   dlq: { total: number; byReason: Record<string, number> };
   duplicates: number;
   interventions: { total: number; byPolicy: Record<string, number> };
+  /** The semantic tiers: turns tier 1 could not decide, and what became of them. */
+  semantic: {
+    tier2: string;
+    ambiguousTurns: number;
+    byPolicy: Record<string, number>;
+    outcomes: Record<Escalation["outcome"], number>;
+    /** Why turns went to review: no_tier2, cap, or a tier-2 failure such as tier2_timeout. */
+    reviewCauses: Record<string, number>;
+    /** Requests the judge answered or failed, and how long each took (rate-limit waits included). */
+    judgeRequests: number;
+    judgeMs: LatencySummary;
+  };
   conservation: ConservationReport;
   performance: {
     wallMs: number;
@@ -31,7 +44,7 @@ function countBy<T>(items: readonly T[], key: (item: T) => string): Record<strin
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-export function buildReport(result: PipelineResult, meta: { sources: string[]; concurrency: number }): RunReport {
+export function buildReport(result: PipelineResult, meta: { sources: string[]; concurrency: number; tier2?: string }): RunReport {
   const verdicts = { total: result.verdicts.length, PASS: 0, FAIL: 0, NEEDS_REVIEW: 0 };
   const failing = Object.fromEntries(POLICY_IDS.map((p) => [p, 0])) as Record<PolicyId, number>;
   for (const v of result.verdicts) {
@@ -39,6 +52,9 @@ export function buildReport(result: PipelineResult, meta: { sources: string[]; c
     for (const p of new Set(v.findings.filter((f) => f.severity === "high").map((f) => f.policyId))) failing[p]++;
   }
   const seconds = result.ms / 1000;
+  const outcomes: Record<Escalation["outcome"], number> = { violation: 0, cleared: 0, review: 0, moot: 0 };
+  for (const e of result.escalations) outcomes[e.outcome]++;
+  const asked = result.escalations.filter((e) => e.ms !== null);
   return {
     input: { sources: meta.sources, records: result.conservation.ingested, blankLines: result.blankLines },
     verdicts,
@@ -46,6 +62,18 @@ export function buildReport(result: PipelineResult, meta: { sources: string[]; c
     dlq: { total: result.dlq.length, byReason: countBy(result.dlq, (d) => d.reason) },
     duplicates: result.duplicates.length,
     interventions: { total: result.interventions.length, byPolicy: countBy(result.interventions, (i) => i.policyId) },
+    semantic: {
+      tier2: meta.tier2 ?? "off",
+      ambiguousTurns: result.escalations.length,
+      byPolicy: countBy(result.escalations, (e) => e.policyId),
+      outcomes,
+      reviewCauses: countBy(
+        result.escalations.filter((e) => e.outcome === "review"),
+        (e) => e.cause ?? "unknown",
+      ),
+      judgeRequests: asked.length,
+      judgeMs: summarize(asked.map((e) => e.ms!)),
+    },
     conservation: result.conservation,
     performance: {
       wallMs: result.ms,
@@ -91,6 +119,8 @@ export function formatSummary(r: RunReport): string {
     `  verdicts      ${n(r.verdicts.total)}: PASS ${n(r.verdicts.PASS)}, FAIL ${n(r.verdicts.FAIL)}, NEEDS_REVIEW ${n(r.verdicts.NEEDS_REVIEW)}`,
     `  failing calls ${pairs(r.callsFailingPolicy)}`,
     `  interventions ${n(r.interventions.total)} raised mid-call (${pairs(r.interventions.byPolicy)})`,
+    `  ambiguous     ${n(r.semantic.ambiguousTurns)} turns (${pairs(r.semantic.byPolicy)}) → ${pairs(r.semantic.outcomes)}`,
+    `  tier 2        ${r.semantic.tier2}${r.semantic.judgeRequests ? `; ${n(r.semantic.judgeRequests)} requests, p50 ${fixed(r.semantic.judgeMs.p50, 0)} ms` : ""}`,
     `  DLQ           ${n(r.dlq.total)} (${pairs(r.dlq.byReason)}); duplicates suppressed ${n(r.duplicates)}`,
     `  throughput    ${n(Math.round(p.callsPerSec))} calls/s, ${n(Math.round(p.turnsPerSec))} turns/s`,
     `  per turn      p50 ${fixed(p.perTurnMicros.p50, 1)} µs, p95 ${fixed(p.perTurnMicros.p95, 1)} µs, p99 ${fixed(p.perTurnMicros.p99, 1)} µs`,
