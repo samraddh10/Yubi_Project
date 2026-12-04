@@ -239,20 +239,30 @@ const three = (x: number) => (Number.isNaN(x) ? "  -  " : x.toFixed(3));
 const withCi = (r: Rate) => (r.n === 0 ? "-".padEnd(19) : `${three(r.value)} (${three(r.ci.lo)}–${three(r.ci.hi)})`);
 const verdictLine = (c: VerdictCounts) => `PASS ${n(c.PASS)}, FAIL ${n(c.FAIL)}, REVIEW ${n(c.NEEDS_REVIEW)}`;
 
+/**
+ * The count columns of the table. Each cell is right-aligned to its width and has a space before it, so even a
+ * count wider than its column ("12,345,678") stays apart from its neighbour instead of running into it.
+ */
+const COUNT_COLUMNS = [
+  ["pos", 6],
+  ["TP", 6],
+  ["FP", 6],
+  ["FN", 6],
+] as const;
+const countCells = (values: readonly (number | null)[]) =>
+  values.map((x, i) => " " + (x === null ? "" : n(x)).padStart(COUNT_COLUMNS[i]![1])).join("");
+
 export function formatEvaluation(e: SetEval): string {
   const head = [
     `  ${e.name}: ${n(e.calls)} labelled calls${e.noVerdict ? ` (+${n(e.noVerdict)} with no verdict)` : ""}`,
     `    violating → ${verdictLine(e.verdicts.violating)}; compliant → ${verdictLine(e.verdicts.compliant)}`,
     `    missed violations (PASS) ${withCi(e.callLevel.missedViolations)}, false alarms (FAIL) ${withCi(e.callLevel.falseAlarms)}, sent to review ${withCi(e.callLevel.reviewRate)}`,
-    `    policy  pos    TP    FP    FN  precision            recall               F1     +review  evid.  near-miss FAIL/review`,
+    `    ${"policy".padEnd(6)}${COUNT_COLUMNS.map(([h, w]) => " " + h.padStart(w)).join("")}  precision            recall               F1     +review  evid.  near-miss FAIL/review`,
   ];
   const rows = e.policies.map((p) =>
     [
-      `    ${p.policyId}    `,
-      n(p.positives).padStart(4),
-      n(p.tp).padStart(5),
-      n(p.fp).padStart(5),
-      n(p.fn).padStart(5),
+      `    ${p.policyId.padEnd(6)}`,
+      countCells([p.positives, p.tp, p.fp, p.fn]),
       `  ${withCi(p.precision)}`,
       `  ${withCi(p.recall)}`,
       `  ${three(p.f1)}`,
@@ -261,6 +271,7 @@ export function formatEvaluation(e: SetEval): string {
       `  ${p.nearMiss.calls ? `${p.nearMiss.fail}/${p.nearMiss.review} of ${p.nearMiss.calls}` : "-"}`,
     ].join(""),
   );
-  const micro = `    all     ${n(e.policies.reduce((s, p) => s + p.positives, 0)).padStart(4)}${"".padStart(15)}  ${withCi(e.micro.precision)}  ${withCi(e.micro.recall)}  ${three(e.micro.f1)}`;
+  const positives = e.policies.reduce((s, p) => s + p.positives, 0);
+  const micro = `    ${"all".padEnd(6)}${countCells([positives, null, null, null])}  ${withCi(e.micro.precision)}  ${withCi(e.micro.recall)}  ${three(e.micro.f1)}`;
   return [...head, ...rows, micro].join("\n");
 }
