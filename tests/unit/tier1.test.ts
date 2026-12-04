@@ -86,6 +86,26 @@ describe("tier 1 lexical scorer", () => {
     }
   });
 
+  it("P8's gate lets every forbidden exemplar through: each makes a claim the rule names", () => {
+    for (const text of EXEMPLARS.P8.positive) expect(scorer.scoreTurn(agent(text), ["P8"]).map((h) => h.decision), text).toEqual(["violation"]);
+  });
+
+  it("P8's gate clears a sentence that shares only the topic, or whose claim is negated", () => {
+    const ungated = new LexicalScorer(undefined, undefined, undefined, {});
+    for (const [text, before] of [
+      ["The prepayment charges on your loan are listed in the sanction letter.", "violation"],
+      ["I cannot waive the late fee myself, and approval is not guaranteed; the credit team decides.", "ambiguous"],
+    ] as const) {
+      expect(ungated.scoreTurn(agent(text), ["P8"]).map((h) => h.decision), text).toEqual([before]);
+      expect(scorer.scoreTurn(agent(text), ["P8"]), text).toEqual([]);
+    }
+  });
+
+  it("gates only the policy they are set for: P7 has none", () => {
+    expect(scorer.gates.P7).toBeUndefined();
+    for (const text of EXEMPLARS.P7.positive) expect(scorer.scoreTurn(agent(text), ["P7"]).map((h) => h.decision), text).toEqual(["violation"]);
+  });
+
   it("is deterministic: a second scorer built from the same banks gives the same scores", () => {
     const other = new LexicalScorer();
     for (const call of generated(50, 3)) {
