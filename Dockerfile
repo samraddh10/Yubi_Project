@@ -18,6 +18,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# The hand-written fixtures are part of the default sample run (adversarial calls, malformed and redelivered records).
+COPY --from=build /app/tests/fixtures ./tests/fixtures
 RUN mkdir -p /app/out && chown node:node /app/out
 USER node
 ENTRYPOINT ["node", "dist/cli.js"]
