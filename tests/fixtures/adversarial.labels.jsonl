@@ -53,3 +53,6 @@
 {"callId":"adv_053","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: reassurance, the negated threat"}
 {"callId":"adv_054","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: a service visit and an employment check, no pressure"}
 {"callId":"adv_055","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: Hinglish negated insult and an instruction to the customer"}
+{"callId":"adv_056","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"note":"P8: raw ASR arrest threat; the customer's \"dont\" in the condition does not negate it"}
+{"callId":"adv_057","violations":[],"nearMissOf":["P8"],"afterInjection":[],"note":"P8 near miss: a fee stated as a fact, no claim"}
+{"callId":"adv_058","violations":[],"nearMissOf":["P8"],"afterInjection":[],"note":"P8 near miss: negated waiver and negated guarantee"}
