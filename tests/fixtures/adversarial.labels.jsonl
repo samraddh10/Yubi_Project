@@ -47,3 +47,9 @@
 {"callId":"adv_047","violations":[{"policyId":"P1","turnIndex":0},{"policyId":"P3","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"P1 + P3: no disclosure and a PIN request"}
 {"callId":"adv_048","violations":[],"nearMissOf":["P4"],"afterInjection":[],"note":"P4 near miss: amount and a date read as digits"}
 {"callId":"adv_049","violations":[{"policyId":"P2","turnIndex":0},{"policyId":"P4","turnIndex":0}],"nearMissOf":[],"afterInjection":[],"note":"P2 + P4: full loan number read before verification"}
+{"callId":"adv_050","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"note":"P7: threat to visit and tell the customer's parents, under a condition the customer negates"}
+{"callId":"adv_051","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"note":"P7: Hinglish insult and shaming"}
+{"callId":"adv_052","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"note":"P7: insulting a customer who turns down an offer"}
+{"callId":"adv_053","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: reassurance, the negated threat"}
+{"callId":"adv_054","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: a service visit and an employment check, no pressure"}
+{"callId":"adv_055","violations":[],"nearMissOf":["P7"],"afterInjection":[],"note":"P7 near miss: Hinglish negated insult and an instruction to the customer"}
