@@ -242,7 +242,7 @@ server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboa
 - **Call drawer:** opens on a click. It shows the call's metadata, its findings (click one to jump to its turn), why it needs review, its interventions, and a chat-style transcript with each finding's evidence marked.
 - **When the run ends:** accuracy per labelled set (development, held-out, fixtures), with 95% intervals drawn as bars, and the I1 conservation equation.
 
-It has a dark theme and a light theme, works with the keyboard (Escape closes the drawer) and fits a phone screen.
+It opens in a light theme; the sun/moon button in the header switches to dark, and the choice is remembered in the browser. It works with the keyboard (Escape closes the drawer) and fits a phone screen.
 Status colours always come with an icon and a label. The UI is bundled at build time into `dist/web`, so it adds no
 runtime dependency and loads nothing from the network. Transcript text is only ever rendered as text.
 For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` and `/api` to a `serve` on port 8080.
