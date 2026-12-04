@@ -9,11 +9,12 @@ no threats, no misleading claims). Each call gets a verdict of **PASS**, **FAIL*
 from the transcript. Breaches that must be stopped mid-call raise an **intervention** on the turn that caused them.
 The pipeline is built around tested invariants: no call is lost or audited twice, output is deterministic, and every quote is real.
 
-> **Status.** All eight policies are checked: deterministic monitors for P1–P6, a lexical scorer for P7/P8 with an
-> optional LLM judge for the turns it cannot decide. Invariants I1–I9 are tested. Accuracy is measured on a development
-> set (family A) and, separately, on a held-out set (family B) written after the detectors were frozen; the held-out
-> numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why. There is a benchmark
-> command and a live dashboard.
+> **Status: complete.** All eight policies are checked: deterministic monitors for P1–P6, a lexical scorer for P7/P8 with an
+> optional LLM judge for the turns it cannot decide. Invariants I1–I9 are tested, and all 451 tests pass on Windows and
+> in the Linux build image. Accuracy is measured on a development set (family A) and, separately, on a held-out set
+> (family B) written after the detectors were frozen; the held-out numbers are lower, and the
+> [evaluation](#evaluation-development-vs-held-out) says where and why. There is a benchmark command and a live dashboard.
+> The design write-up is in [SUBMISSION.md](SUBMISSION.md).
 
 ## Run it (one command)
 
@@ -86,10 +87,25 @@ Unknown or conflicting flags are errors. Exit codes: `0` done, `1` an invariant 
 ### The LLM tier (optional)
 
 Set `GROQ_API_KEY` (in the environment or a `.env` file) to send the turns the lexical scorer cannot decide to an
-LLM judge (`GROQ_MODEL`, default `openai/gpt-oss-20b`). Only a ±2-turn window is sent. A client-side limiter keeps under
-the free plan's limits (`LLM_RPM`, `LLM_TPM`, `LLM_DAILY_BUDGET`, `LLM_MAX_WAIT_MS`), and a circuit breaker opens after
-repeated failures. Every failure path (timeout, 429, bad JSON, a quote not in the transcript) gives NEEDS_REVIEW, never PASS.
+LLM judge. Only a ±2-turn window is sent. A client-side limiter keeps under the free plan's limits, and a circuit breaker
+opens after repeated failures. Every failure path (timeout, 429, bad JSON, a quote not in the transcript) gives NEEDS_REVIEW, never PASS.
 Without a key, those turns go to human review. `make run` passes the key into the container only when it is set.
+
+These are the only settings; everything else is deterministic. A value out of range is an error at startup.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GROQ_API_KEY` | unset (tier 2 off) | Turns the LLM judge on. Never printed, logged or written to a report |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Judge model |
+| `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Any OpenAI-compatible API root (the tests point it at a local stand-in) |
+| `LLM_RPM` / `LLM_TPM` | 25 / 7,000 | Requests and tokens per sliding 60 s window, below the free plan's 30 / 8,000 |
+| `LLM_DAILY_BUDGET` | 150 | Requests per sliding 24 h window |
+| `LLM_MAX_WAIT_MS` | 30,000 (`bench`: 120,000) | A request that would wait longer in the limiter is refused and goes to review |
+| `LLM_TIMEOUT_MS` | 20,000 | Per-request timeout |
+| `LLM_MAX_RETRIES` | 2 | Retries after a 429, a 5xx, a timeout or a network error (honouring `retry-after`) |
+| `LLM_MAX_COMPLETION_TOKENS` | 400 | Cap on the judge's answer |
+| `LLM_MAX_ESCALATIONS_PER_CALL` | 4 | Most judged turns per call; the rest go to review |
+| `LLM_BREAKER_FAILURES` | 5 | Consecutive failures that open the circuit breaker for the rest of the run (a 401/403 opens it at once) |
 
 ## Input format
 
@@ -261,6 +277,8 @@ For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` 
 | I8 Robustness | arbitrary or malformed input never crashes a run (fuzzed with fast-check) | `tests/invariants/robustness.test.ts` |
 | I9 Rate-limit safety | on a fake clock, the LLM limiter never exceeds RPM, TPM or the daily budget | `tests/invariants/rateLimit.test.ts` |
 
+451 tests in 34 files: 10 invariant files (`tests/invariants/`), 23 unit files (`tests/unit/`) and the adversarial suite (`tests/adversarial/`).
+Shared helpers (fixture loaders, a fake clock, a mock LLM client) live in `tests/support/`.
 Metamorphic tests (`tests/invariants/metamorphic.test.ts`) check that inserting filler turns, adding ASR fillers, changing Hinglish
 spellings, names or amounts leaves every verdict unchanged. `tests/adversarial/` holds 49 hand-written near misses and injection attempts,
 and `tests/unit/` covers each normalizer, detector, pattern, tier and pipeline part, both generator families, the metrics,
