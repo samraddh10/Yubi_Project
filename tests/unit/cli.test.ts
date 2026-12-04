@@ -30,7 +30,7 @@ describe("run command", () => {
   it("audits generated calls plus the fixtures and writes every output file", async () => {
     const out = mkdtempSync(join(tmpdir(), "vaa-run-"));
     try {
-      expect(await main(["run", "--generate", "30", "--held-out", "20", "--seed", "3", "--concurrency", "2", "--out", out])).toBe(0);
+      expect(await main(["run", "--generate", "30", "--held-out", "20", "--fresh", "25", "--seed", "3", "--concurrency", "2", "--out", out])).toBe(0);
       const verdicts = readFileSync(join(out, "verdicts.jsonl"), "utf8").trim().split("\n");
       const report = JSON.parse(readFileSync(join(out, "report.json"), "utf8")) as {
         conservation: { ok: boolean; ingested: number };
@@ -39,12 +39,13 @@ describe("run command", () => {
       };
       expect(report.conservation.ok).toBe(true);
       expect(report.verdicts.total).toBe(verdicts.length);
-      // 30 family A + 20 family B + 67 adversarial + the valid calls in malformed.jsonl
-      expect(verdicts.length).toBeGreaterThan(117);
-      // Each labelled set is scored on its own: development, held-out, fixtures.
+      // 30 family A + 20 family B + 25 family C + 67 adversarial + the valid calls in malformed.jsonl
+      expect(verdicts.length).toBeGreaterThan(142);
+      // Each labelled set is scored on its own: the development sets, the held-out set, the fixtures.
       expect(report.evaluation.map((e) => [e.name, e.calls])).toEqual([
         ["family A (development)", 30],
-        ["family B (held-out)", 20],
+        ["family B (development since R1)", 20],
+        ["family C (held-out)", 25],
         ["adversarial fixtures", 67],
       ]);
       expect(readFileSync(join(out, "dlq.jsonl"), "utf8")).toContain('"reason":"schema"');
@@ -59,7 +60,7 @@ describe("run command", () => {
     try {
       expect(await main(["generate", "--n", "20", "--seed", "4", "--out", dir])).toBe(0);
       expect(await main(["run", "--input", join(dir, "calls.jsonl"), "--out", join(dir, "a")])).toBe(0);
-      expect(await main(["run", "--generate", "20", "--held-out", "0", "--seed", "4", "--no-fixtures", "--out", join(dir, "b")])).toBe(0);
+      expect(await main(["run", "--generate", "20", "--held-out", "0", "--fresh", "0", "--seed", "4", "--no-fixtures", "--out", join(dir, "b")])).toBe(0);
       const a = readFileSync(join(dir, "a", "verdicts.jsonl"), "utf8");
       expect(a.trim().split("\n")).toHaveLength(20);
       expect(readFileSync(join(dir, "b", "verdicts.jsonl"), "utf8")).toBe(a);
@@ -79,6 +80,7 @@ describe("run command", () => {
     await expect(main(["run", "--input", "calls.jsonl", "--generate", "5"])).rejects.toThrow(/--input cannot be combined with --generate/);
     await expect(main(["run", "--no-fixtures", "yes"])).rejects.toThrow(/--no-fixtures takes no value/);
     await expect(main(["run", "--input", "calls.jsonl", "--held-out", "5"])).rejects.toThrow(/--input cannot be combined with --held-out/);
+    await expect(main(["run", "--input", "calls.jsonl", "--fresh", "5"])).rejects.toThrow(/--input cannot be combined with --fresh/);
     await expect(main(["run", "--labels", "labels.jsonl"])).rejects.toThrow(/--labels goes with --input/);
   });
 });
@@ -93,7 +95,7 @@ describe("help", () => {
       spy.mockRestore();
     }
     expect(lines.join("\n")).toBe(USAGE);
-    for (const flag of ["--input", "--labels", "--generate", "--held-out", "--seed", "--no-fixtures", "--concurrency", "--out", "--no-llm", "--n", "--family"]) expect(USAGE).toContain(flag);
+    for (const flag of ["--input", "--labels", "--generate", "--held-out", "--fresh", "--seed", "--no-fixtures", "--concurrency", "--out", "--no-llm", "--n", "--family"]) expect(USAGE).toContain(flag);
   });
 });
 
@@ -105,6 +107,10 @@ describe("generate command", () => {
       for (const file of ["calls.jsonl", "labels.jsonl"]) {
         expect(readFileSync(join(out, file), "utf8").trim().split("\n")).toHaveLength(25);
       }
+      expect(await main(["generate", "--n", "5", "--seed", "7", "--family", "C", "--out", out])).toBe(0);
+      const labels = readFileSync(join(out, "labels.jsonl"), "utf8").trim().split("\n");
+      expect(labels).toHaveLength(5);
+      expect(labels.every((l) => (JSON.parse(l) as { family: string }).family === "C")).toBe(true);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
