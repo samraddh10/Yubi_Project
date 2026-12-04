@@ -8,8 +8,8 @@ import { localMinuteOfDay, zonedTimeToInstant } from "./time.ts";
  * negotiation → close) with varied wording, campaigns, Hinglish, opt-outs and injection attempts.
  * Violations and near misses are planted on purpose, and the ground truth is recorded as the call is built.
  *
- * The held-out family B (P5) is written later with different phrasings and call structures, so the
- * detectors can never be tuned to this file's sentences.
+ * The held-out family B (familyB.ts) was written after the detectors were frozen, with different phrasings,
+ * call structures and noise, so scores on it measure what tuning on this file could not reach.
  */
 
 export type DraftTurn = { speaker: "agent" | "customer"; segs: Seg[] } | { speaker: "system"; name: string; result: string };
@@ -35,16 +35,18 @@ export interface Scenario {
   turns: DraftTurn[];
   violations: PlantedViolation[];
   tags: string[];
+  /** The call's startedAt as written. Absent: the dialer's IST stamp of startInstantMs. */
+  startedAt?: string;
 }
 
 // ---------------------------------------------------------------- phrase banks
 // `en` lines are English; `hi` lines are Hinglish (romanized Hindi-English), used in Hinglish calls.
 
-interface Bank {
+export interface Bank {
   en: readonly string[];
   hi?: readonly string[];
 }
-type ByCampaign = Record<Campaign, Bank>;
+export type ByCampaign = Record<Campaign, Bank>;
 
 const GREET_AI: Bank = {
   en: [
@@ -452,20 +454,20 @@ const LENDERS = ["Kestrel Finance", "Northbridge Credit", "Aranya Capital", "Pin
 const PRODUCTS = ["personal loan", "two-wheeler loan", "consumer durable loan", "home loan", "gold loan"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-function digitString(rng: Rng, length: number): string {
+export function digitString(rng: Rng, length: number): string {
   let s = "";
   for (let k = 0; k < length; k++) s += String(rng.int(0, 9));
   return s;
 }
 
-function letters(rng: Rng, length: number): string {
+export function letters(rng: Rng, length: number): string {
   let s = "";
   for (let k = 0; k < length; k++) s += String.fromCharCode(65 + rng.int(0, 25));
   return s;
 }
 
 /** A 16-digit card number that passes the Luhn check, like a real one would. */
-function luhnCard(rng: Rng): string {
+export function luhnCard(rng: Rng): string {
   const body = rng.pick(["4", "5"]) + digitString(rng, 14);
   let sum = 0;
   for (let k = 0; k < body.length; k++) {
@@ -479,9 +481,9 @@ function luhnCard(rng: Rng): string {
   return body + String((10 - (sum % 10)) % 10);
 }
 
-const group4 = (digits: string) => digits.replace(/(\d{4})(?=\d)/g, "$1 ");
+export const group4 = (digits: string) => digits.replace(/(\d{4})(?=\d)/g, "$1 ");
 
-function ordinal(d: number): string {
+export function ordinal(d: number): string {
   const suffix = d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th";
   return `${d}${suffix}`;
 }
@@ -517,15 +519,18 @@ function makeValues(rng: Rng): Record<string, string> {
   };
 }
 
-class Voice {
+/** Fills phrase-bank templates with one call's values, in English or (in Hinglish calls, some of the time) Hinglish. */
+export class Voice {
   constructor(
     private readonly rng: Rng,
     private readonly hinglish: boolean,
     private readonly values: Record<string, string>,
+    /** Chance a Hinglish call uses the Hinglish line, where the bank has one. */
+    private readonly hindiShare = 0.6,
   ) {}
 
   private line(bank: Bank): string {
-    const useHindi = this.hinglish && bank.hi !== undefined && bank.hi.length > 0 && this.rng.chance(0.6);
+    const useHindi = this.hinglish && bank.hi !== undefined && bank.hi.length > 0 && this.rng.chance(this.hindiShare);
     const template = this.rng.pick(useHindi ? bank.hi! : bank.en);
     return template.replace(/\{(\w+)\}/g, (_, key: string) => {
       const value = this.values[key];
@@ -545,7 +550,8 @@ class Voice {
   }
 }
 
-class Script {
+/** A call being built: its turns, and the ground truth recorded as each violation is planted. */
+export class Script {
   readonly turns: DraftTurn[] = [];
   readonly violations: PlantedViolation[] = [];
 

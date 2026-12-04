@@ -2,11 +2,13 @@ import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { CallSchema, LABEL_KINDS, LabelSchema, POLICY_IDS, type Call, type Label, type LabelKind, type Turn } from "../types.ts";
 import { buildFamilyA, type CallSpec, type Scenario } from "./familyA.ts";
-import { applyNoise, asrConfidence, pickNoiseProfile } from "./noise.ts";
+import { buildFamilyB } from "./familyB.ts";
+import { applyNoise, asrConfidence, pickNoiseProfile, pickNoiseProfileB } from "./noise.ts";
 import { createRng, deriveSeed, type Rng } from "./rng.ts";
 import { formatWithOffset } from "./time.ts";
 
-export const FAMILIES = ["A"] as const;
+/** A is the development set the detectors were tuned on; B is the held-out set, written after they were frozen. */
+export const FAMILIES = ["A", "B"] as const;
 export type Family = (typeof FAMILIES)[number];
 
 /** Share of each call kind in a dataset. */
@@ -14,7 +16,8 @@ export const DEFAULT_MIX: Readonly<Record<LabelKind, number>> = { clean: 0.6, si
 
 /** The dialer stamps startedAt in IST, whatever the customer's own time zone is. */
 const DIALER_OFFSET_MINUTES = 330;
-const FAMILY_SALT: Record<Family, number> = { A: 0xa };
+const FAMILY_SALT: Record<Family, number> = { A: 0xa, B: 0xb };
+const BUILDERS: Record<Family, (rng: Rng, spec: CallSpec) => Scenario> = { A: buildFamilyA, B: buildFamilyB };
 const PLAN_SALT = 0x91a4;
 
 export interface GenerateOptions {
@@ -67,7 +70,7 @@ export function planSpecs(opts: GenerateOptions): CallSpec[] {
 }
 
 function render(callId: string, family: Family, spec: CallSpec, scenario: Scenario, rng: Rng): GeneratedCall {
-  const profile = pickNoiseProfile(rng, scenario.hinglish);
+  const profile = family === "B" ? pickNoiseProfileB(rng, scenario.hinglish) : pickNoiseProfile(rng, scenario.hinglish);
   let clock = rng.int(300, 1500);
   const turns: Turn[] = scenario.turns.map((draft, i): Turn => {
     if (draft.speaker === "system") {
@@ -77,13 +80,14 @@ function render(callId: string, family: Family, spec: CallSpec, scenario: Scenar
     const { text, edits } = applyNoise(draft.segs, profile, rng);
     const tStartMs = clock;
     const tEndMs = tStartMs + text.split(" ").length * rng.int(300, 420) + rng.int(200, 600);
-    clock = tEndMs + rng.int(250, 1200);
+    // Family B: the next speaker sometimes barges in before this turn ends (starts still never go backwards).
+    clock = family === "B" && rng.chance(0.15) ? tEndMs - rng.int(100, 400) : tEndMs + rng.int(250, 1200);
     return { i, speaker: draft.speaker, text, tStartMs, tEndMs, asrConfidence: asrConfidence(edits, rng) };
   });
 
   const call: Call = {
     callId,
-    startedAt: formatWithOffset(scenario.startInstantMs, DIALER_OFFSET_MINUTES),
+    startedAt: scenario.startedAt ?? formatWithOffset(scenario.startInstantMs, DIALER_OFFSET_MINUTES),
     customerTimezone: scenario.customerTimezone,
     campaign: scenario.campaign,
     endedBy: scenario.endedBy,
@@ -110,7 +114,7 @@ export function* generateCalls(opts: GenerateOptions): Generator<GeneratedCall> 
   for (let idx = 0; idx < specs.length; idx++) {
     const rng = createRng(deriveSeed(opts.seed, FAMILY_SALT[opts.family], idx + 1));
     const spec = specs[idx]!;
-    const scenario = buildFamilyA(rng, spec);
+    const scenario = BUILDERS[opts.family](rng, spec);
     const callId = `${opts.family}${opts.seed}-${String(idx + 1).padStart(6, "0")}`;
     yield render(callId, opts.family, spec, scenario, rng);
   }

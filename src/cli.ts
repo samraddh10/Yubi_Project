@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describeLlm, llmConfigFromEnv } from "./config.ts";
+import { startDashboard } from "./dashboard/server.ts";
 import { FAMILIES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
+import { formatBench, runBench } from "./metrics/bench.ts";
+import { evaluateSet, formatEvaluation, readTruths, type LabelledSet, type Truth } from "./metrics/confusion.ts";
 import { buildReport, formatSummary } from "./metrics/report.ts";
 import { auditCallAsync, runPipeline, type PipelineOptions } from "./pipeline/auditor.ts";
 import { fileSource, type Source } from "./pipeline/ingest.ts";
@@ -14,10 +17,10 @@ export type Command = (typeof COMMANDS)[number];
 
 /** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
-  run: ["input", "generate", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
+  run: ["input", "labels", "generate", "held-out", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
-  bench: [],
-  serve: [],
+  bench: ["calls", "seed", "sweep", "concurrency", "llm-sample", "out"],
+  serve: ["input", "labels", "generate", "held-out", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
 };
 
 export const USAGE = `voice-agent-audit: audits voice-agent call transcripts against safety policies.
@@ -26,20 +29,36 @@ Usage: node dist/cli.js <command> [flags]
        docker run --rm voice-agent-audit <command> [flags]
 
 Commands:
-  run        Audit calls (the default command). Without --input it audits a sample:
-             generated family A calls, then the hand-written adversarial and malformed fixtures.
+  run        Audit calls (the default command). Without --input it audits a sample: generated family A
+             (development) and family B (held-out) calls, then the hand-written adversarial and malformed
+             fixtures, and scores each set against its ground truth.
                --input <file|->     JSONL calls to audit ("-" reads stdin)
-               --generate <n>       generated calls in the sample (default 2000)
+               --labels <file>      ground truth for --input (labels.jsonl format), to score the run
+               --generate <n>       family A calls in the sample (default 2000)
+               --held-out <n>       family B calls in the sample (default 2000)
                --seed <s>           generator seed for the sample (default 42)
                --no-fixtures        leave the fixtures out of the sample
                --concurrency <k>    audit workers (default 4)
                --out <dir>          output folder (default out)
                --no-llm             keep tier 2 off even when GROQ_API_KEY is set
              Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
+             Labels are read only after the audit, to score it; the auditor never sees them.
   generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
-               --n <n> (default 2000)  --seed <s> (default 42)  --family A  --out <dir> (default out/data)
-  bench      Benchmarks (not implemented yet).
-  serve      Live dashboard (not implemented yet).
+               --n <n> (default 2000)  --seed <s> (default 42)  --family A|B  --out <dir> (default out/data)
+  bench      Benchmarks: a stress run audited from JSONL files (throughput, latency percentiles, peak memory,
+             I1, accuracy per family), a concurrency sweep that also checks I3, and an optional LLM sample.
+               --calls <n>          stress-run calls, half family A and half family B (default 100000; 0 skips)
+               --seed <s>           (default 42)
+               --sweep <n>          calls per concurrency-sweep point (default 10000; 0 skips)
+               --concurrency <list> sweep worker counts, comma-separated (default 1,2,4,8,16)
+               --llm-sample <n>     judge about n ambiguous family B turns with the real tier-2 model (default 0;
+                                    needs GROQ_API_KEY and spends real quota)
+               --out <dir>          output folder (default out/bench): bench.json and the generated data
+  serve      Live dashboard: audits the same input as run (tier 2 off) at a watchable pace and streams each
+             verdict to a web page; click a call to see its transcript with the evidence marked.
+               --port <p>           (default 8080)   --host <h> (default 127.0.0.1; 0.0.0.0 in Docker)
+               --pace <ms>          pause per call and worker (default 20)
+               plus run's input flags: --input, --labels, --generate, --held-out, --seed, --no-fixtures, --concurrency
 
 Environment (all optional; without GROQ_API_KEY, turns tier 1 cannot decide go to human review):
   GROQ_API_KEY        turns on tier 2, the LLM judge for ambiguous P7/P8 turns
@@ -141,45 +160,77 @@ function generate(flags: ParsedArgs["flags"]): number {
 /** The hand-written fixtures that ship with the sample run: adversarial calls, then malformed and redelivered records. */
 export const FIXTURES_DIR = fileURLToPath(new URL("../tests/fixtures/", import.meta.url));
 const SAMPLE_FIXTURES = ["adversarial.jsonl", "malformed.jsonl"];
+/** Ground truth for adversarial.jsonl, kept in its own file like labels.jsonl. */
+const FIXTURE_LABELS = "adversarial.labels.jsonl";
 
-/** Generated calls as JSONL lines, so they go through the same ingest path as a file. Labels are never passed on (I7). */
-function* generatedLines(n: number, seed: number): Generator<string> {
-  for (const { call } of generateCalls({ n, seed, family: "A" })) yield JSON.stringify(call);
+/**
+ * Generated calls as JSONL lines, so they go through the same ingest path as a file.
+ * Each label goes into `truths`, which only the scoring step reads, after the audit (I7).
+ */
+function* generatedLines(family: Family, n: number, seed: number, truths: Map<string, Truth>): Generator<string> {
+  for (const { call, label } of generateCalls({ n, seed, family })) {
+    truths.set(label.callId, label);
+    yield JSON.stringify(call);
+  }
 }
+
+const SET_NAMES: Record<Family, string> = { A: "family A (development)", B: "family B (held-out)" };
 
 function jsonl(items: readonly unknown[]): string {
   return items.map((x) => JSON.stringify(x) + "\n").join("");
 }
 
 /**
- * `run`: audits `--input <file|->`, or by default a sample of `--generate N` family A calls (seed `--seed`)
- * followed by the hand-written fixtures. Writes verdicts.jsonl, dlq.jsonl, interventions.jsonl and report.json
- * to `--out`. Exits 1 when conservation (I1) breaks.
+ * What `run` and `serve` audit: `--input <file|->` (scored with `--labels` if given), or by default the sample:
+ * `--generate N` family A calls and `--held-out N` family B calls (seed `--seed`), then the hand-written fixtures.
+ * Each labelled set is returned with its ground truth, for scoring after the audit.
  */
-async function run(flags: ParsedArgs["flags"]): Promise<number> {
-  const concurrency = intFlag(flags, "concurrency", 4, 1, 256);
-  const out = stringFlag(flags, "out", "out");
+function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: LabelledSet[] } {
   const sources: Source[] = [];
+  const sets: LabelledSet[] = [];
   const noFixtures = switchFlag(flags, "no-fixtures");
   if (flags.input !== undefined) {
-    const sampleFlags = ["generate", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
+    const sampleFlags = ["generate", "held-out", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
     if (sampleFlags.length) throw new Error(`--input cannot be combined with ${sampleFlags.map((f) => `--${f}`).join(", ")}, which shape the built-in sample`);
     const input = stringFlag(flags, "input", "-");
     if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
     sources.push(fileSource(input));
+    if (flags.labels !== undefined) {
+      const labels = stringFlag(flags, "labels", "");
+      if (!existsSync(labels)) throw new Error(`--labels file not found: ${labels}`);
+      sets.push({ name: `labels ${labels}`, truths: readTruths(labels) });
+    }
   } else {
-    const n = intFlag(flags, "generate", 2000, 0, 1_000_000);
+    if (flags.labels !== undefined) throw new Error("--labels goes with --input; the built-in sample brings its own labels");
     const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
-    if (n > 0) sources.push({ name: `generated(family A, n=${n}, seed=${seed})`, lines: generatedLines(n, seed) });
+    const counts: Record<Family, number> = { A: intFlag(flags, "generate", 2000, 0, 1_000_000), B: intFlag(flags, "held-out", 2000, 0, 1_000_000) };
+    for (const family of FAMILIES) {
+      if (counts[family] === 0) continue;
+      const truths = new Map<string, Truth>();
+      sources.push({ name: `generated(family ${family}, n=${counts[family]}, seed=${seed})`, lines: generatedLines(family, counts[family], seed, truths) });
+      sets.push({ name: SET_NAMES[family], truths });
+    }
     if (!noFixtures) {
       for (const name of SAMPLE_FIXTURES) {
         const path = join(FIXTURES_DIR, name);
         if (existsSync(path)) sources.push({ ...fileSource(path), name: `fixtures/${name}` });
         else console.warn(`note: fixture ${path} not found, skipped`);
       }
+      const labels = join(FIXTURES_DIR, FIXTURE_LABELS);
+      if (existsSync(labels)) sets.push({ name: "adversarial fixtures", truths: readTruths(labels) });
     }
   }
+  return { sources, sets };
+}
 
+/**
+ * `run`: audits the input (see auditInput) and scores each labelled set. Writes verdicts.jsonl, dlq.jsonl,
+ * interventions.jsonl and report.json to `--out`. Exits 1 when conservation (I1) breaks.
+ */
+async function run(flags: ParsedArgs["flags"]): Promise<number> {
+  const concurrency = intFlag(flags, "concurrency", 4, 1, 256);
+  const out = stringFlag(flags, "out", "out");
+  const { sources, sets } = auditInput(flags);
   const llm = switchFlag(flags, "no-llm") ? null : llmConfigFromEnv();
   const tier2 = describeLlm(llm);
   let audit: PipelineOptions["audit"];
@@ -188,15 +239,79 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
     audit = (call) => auditCallAsync(call, { judge, maxEscalations: llm.maxEscalationsPerCall });
   }
   const result = await runPipeline(sources, { concurrency, audit });
-  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency, tier2 });
+  // Scoring happens here, after the audit: labels never reach the auditor (I7).
+  const evaluation = sets.map((set) => evaluateSet(set, result.verdicts));
+  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency, tier2, evaluation });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "verdicts.jsonl"), jsonl(result.verdicts));
   writeFileSync(join(out, "dlq.jsonl"), jsonl(result.dlq));
   writeFileSync(join(out, "interventions.jsonl"), jsonl(result.interventions));
   writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(formatSummary(report));
+  if (evaluation.length) {
+    console.log("Accuracy against ground truth (call level; caught = the call FAILs on that policy; 95% Wilson intervals)");
+    for (const e of evaluation) console.log(formatEvaluation(e));
+  }
   console.log(`  wrote ${["report.json", "verdicts.jsonl", "dlq.jsonl", "interventions.jsonl"].map((f) => join(out, f)).join(", ")}`);
   return result.conservation.ok ? 0 : 1;
+}
+
+/**
+ * The LLM sample is meant to be spread out under the limiter, not cut short by it: past the first minute's
+ * token budget, every request waits for the window to slide, which is longer than run's default 30 s cap.
+ * So unless LLM_MAX_WAIT_MS is set, the sample may wait up to 2 minutes per request.
+ */
+function benchLlmConfig() {
+  const config = llmConfigFromEnv();
+  if (config && process.env.LLM_MAX_WAIT_MS === undefined) config.limits.maxWaitMs = 120_000;
+  return config;
+}
+
+/** `bench`: see metrics/bench.ts. Writes bench.json to --out; exits 1 if I1 or I3 broke. */
+async function bench(flags: ParsedArgs["flags"]): Promise<number> {
+  const concurrencies = stringFlag(flags, "concurrency", "1,2,4,8,16")
+    .split(",")
+    .map((x) => Number(x.trim()));
+  if (concurrencies.some((c) => !Number.isInteger(c) || c < 1 || c > 256)) throw new Error("--concurrency must be a comma-separated list of integers from 1 to 256");
+  const out = stringFlag(flags, "out", join("out", "bench"));
+  const llmSample = intFlag(flags, "llm-sample", 0, 0, 1000);
+  const report = await runBench(
+    {
+      calls: intFlag(flags, "calls", 100_000, 0, 1_000_000),
+      seed: intFlag(flags, "seed", 42, 0, 0xffffffff),
+      sweepCalls: intFlag(flags, "sweep", 10_000, 0, 1_000_000),
+      concurrencies,
+      outDir: out,
+      llmSample,
+      llm: llmSample > 0 ? benchLlmConfig() : null,
+    },
+    (line) => console.log(line),
+  );
+  writeFileSync(join(out, "bench.json"), JSON.stringify(report, null, 2) + "\n");
+  console.log(formatBench(report));
+  console.log(`  wrote ${join(out, "bench.json")}`);
+  return (report.stress?.run.conservation.ok ?? true) && (report.sweep?.deterministic ?? true) ? 0 : 1;
+}
+
+/** `serve`: see dashboard/server.ts. Keeps serving after the audit finishes, until Ctrl+C. */
+async function serve(flags: ParsedArgs["flags"]): Promise<number> {
+  const { sources, sets } = auditInput(flags);
+  const dash = await startDashboard({
+    sources,
+    sets,
+    port: intFlag(flags, "port", 8080, 0, 65_535),
+    host: stringFlag(flags, "host", "127.0.0.1"),
+    paceMs: intFlag(flags, "pace", 20, 0, 10_000),
+    concurrency: intFlag(flags, "concurrency", 4, 1, 256),
+  });
+  console.log(`Dashboard: ${dash.url}  (Ctrl+C to stop)`);
+  const stop = () => void dash.close();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  const report = await dash.done;
+  console.log(formatSummary(report));
+  console.log(`Audit finished; the dashboard keeps serving on ${dash.url}`);
+  return report.conservation.ok ? 0 : 1;
 }
 
 /** Entry point. Returns the process exit code so tests can call it directly. */
@@ -209,8 +324,8 @@ export async function main(argv: readonly string[]): Promise<number> {
   checkFlags(command, flags);
   if (command === "generate") return generate(flags);
   if (command === "run") return run(flags);
-  console.log(`voice-agent-audit: "${command}" is not implemented yet.`);
-  return 0;
+  if (command === "bench") return bench(flags);
+  return serve(flags);
 }
 
 const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;

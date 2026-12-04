@@ -37,9 +37,18 @@ describe("I7 label isolation", () => {
       expect(verdictsOf(join(without, "out"))).toBe(reference);
       expect(verdictsOf(join(corrupted, "out"))).toBe(reference);
 
+      // Scoring with --labels, right or wrong, reads the labels after the audit: the verdicts do not move.
+      for (const [name, labels] of [["scored", join(withLabels, "labels.jsonl")], ["misscored", join(corrupted, "labels.jsonl")]] as const) {
+        expect(await main(["run", "--input", join(withLabels, "calls.jsonl"), "--labels", labels, "--out", join(root, name)])).toBe(0);
+        expect(verdictsOf(join(root, name))).toBe(reference);
+      }
+      const scores = (name: string) => (JSON.parse(readFileSync(join(root, name, "report.json"), "utf8")) as { evaluation: unknown[] }).evaluation;
+      expect(scores("scored")).toHaveLength(1);
+      expect(scores("misscored")).not.toEqual(scores("scored"));
+
       // Generating in memory (where each call comes with its label) gives the same verdicts as the file.
       const generated = join(root, "generated");
-      expect(await main(["run", "--generate", "400", "--seed", "31", "--no-fixtures", "--out", generated])).toBe(0);
+      expect(await main(["run", "--generate", "400", "--held-out", "0", "--seed", "31", "--no-fixtures", "--out", generated])).toBe(0);
       expect(verdictsOf(generated)).toBe(reference);
     } finally {
       rmSync(root, { recursive: true, force: true });
