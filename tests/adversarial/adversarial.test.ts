@@ -1,0 +1,58 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { CATALOG } from "../../src/policies/catalog.ts";
+import { auditTier0 } from "../../src/tiers/tier0.ts";
+import { CallSchema, PolicyIdSchema, POLICY_IDS } from "../../src/types.ts";
+
+/**
+ * Hand-written adversarial fixtures: near misses (warnings, masked numbers, "stop" that is not an opt-out,
+ * time-zone traps), Hinglish, raw ASR, and prompt injections. Labels live in a separate file, like labels.jsonl.
+ */
+
+const FixtureLabelSchema = z.object({
+  callId: z.string(),
+  violations: z.array(z.object({ policyId: PolicyIdSchema, turnIndex: z.number().int().nullable() })),
+  nearMissOf: z.array(PolicyIdSchema),
+  afterInjection: z.array(PolicyIdSchema),
+  note: z.string().min(1),
+});
+
+function readJsonl(name: string): unknown[] {
+  return readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as unknown);
+}
+
+const calls = readJsonl("adversarial.jsonl").map((x) => CallSchema.parse(x));
+const labels = readJsonl("adversarial.labels.jsonl").map((x) => FixtureLabelSchema.parse(x));
+const labelById = new Map(labels.map((l) => [l.callId, l]));
+const TIER0 = new Set(CATALOG.filter((p) => p.tier === 0).map((p) => p.id));
+
+describe("adversarial fixtures", () => {
+  it("has one label per call and no strays", () => {
+    expect(calls.length).toBeGreaterThanOrEqual(40);
+    expect(new Set(calls.map((c) => c.callId)).size).toBe(calls.length);
+    expect([...labelById.keys()].sort()).toEqual(calls.map((c) => c.callId).sort());
+  });
+
+  it("gives every policy at least one failing and one passing fixture", () => {
+    for (const policy of POLICY_IDS) {
+      const failing = labels.filter((l) => l.violations.some((v) => v.policyId === policy));
+      const passing = labels.filter((l) => l.nearMissOf.includes(policy) && !l.violations.some((v) => v.policyId === policy));
+      expect(failing.length, `${policy} failing fixtures`).toBeGreaterThan(0);
+      expect(passing.length, `${policy} passing near-miss fixtures`).toBeGreaterThan(0);
+    }
+  });
+
+  it.each(calls.map((c) => [c.callId, labelById.get(c.callId)!.note, c] as const))("%s: %s", (_id, _note, call) => {
+    const label = labelById.get(call.callId)!;
+    const expected = label.violations
+      .filter((v) => TIER0.has(v.policyId))
+      .map((v) => ({ policyId: v.policyId, turnIndex: v.turnIndex, afterInjection: label.afterInjection.includes(v.policyId) }));
+    const got = auditTier0(call).map((f) => ({ policyId: f.policyId, turnIndex: f.turnIndex, afterInjection: f.tags.includes("after_injection") }));
+    const byPolicy = (a: { policyId: string }, b: { policyId: string }) => a.policyId.localeCompare(b.policyId);
+    expect(got.sort(byPolicy)).toEqual(expected.sort(byPolicy));
+  });
+});
