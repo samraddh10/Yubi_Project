@@ -15,6 +15,8 @@ export interface PolicyInfo {
   title: string;
   rule: string;
   tier: 0 | 1;
+  /** A rule (tier 0) that the semantic tiers also check. */
+  semanticBackup: boolean;
   intervene: boolean;
 }
 
