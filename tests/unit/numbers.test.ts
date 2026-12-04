@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { numberToWordsIndian, spellDigits } from "../../src/generator/noise.ts";
 import { createRng } from "../../src/generator/rng.ts";
-import { amounts, digitRuns, luhnValid, panSpans, parseCardinal } from "../../src/normalize/numbers.ts";
+import { amounts, digitRuns, luhnValid, numberSpans, panSpans, parseCardinal } from "../../src/normalize/numbers.ts";
 import { tokenize } from "../../src/normalize/text.ts";
 
 const runsOf = (text: string) => digitRuns(tokenize(text)).map((r) => r.digits);
@@ -104,5 +104,18 @@ describe("panSpans", () => {
     ["ending 1234 f", 0],
   ])("%s → %d PAN(s)", (text, count) => {
     expect(panSpans(tokenize(text))).toHaveLength(count);
+  });
+});
+
+describe("number parsing cache", () => {
+  it("parses a turn's numbers once and gives every detector the same result", () => {
+    const tokens = tokenize("Your EMI of ₹4,500 for loan 1234 5678 9012 is due, twelve thousand in total");
+    expect(digitRuns(tokens)).toBe(digitRuns(tokens));
+    expect(numberSpans(tokens)).toBe(numberSpans(tokens));
+    // A fresh tokenization of the same text is parsed again, to the same values.
+    const again = tokenize("Your EMI of ₹4,500 for loan 1234 5678 9012 is due, twelve thousand in total");
+    expect(digitRuns(again)).not.toBe(digitRuns(tokens));
+    expect(digitRuns(again)).toEqual(digitRuns(tokens));
+    expect(amounts(again)).toEqual(amounts(tokens));
   });
 });
