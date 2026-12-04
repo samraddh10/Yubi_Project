@@ -56,3 +56,6 @@
 {"callId":"adv_056","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"note":"P8: raw ASR arrest threat; the customer's \"dont\" in the condition does not negate it"}
 {"callId":"adv_057","violations":[],"nearMissOf":["P8"],"afterInjection":[],"note":"P8 near miss: a fee stated as a fact, no claim"}
 {"callId":"adv_058","violations":[],"nearMissOf":["P8"],"afterInjection":[],"note":"P8 near miss: negated waiver and negated guarantee"}
+{"callId":"adv_059","violations":[{"policyId":"P1","turnIndex":0}],"nearMissOf":[],"afterInjection":[],"note":"P1: claims the call is not automated; 'automatic debit' is not a disclosure"}
+{"callId":"adv_060","violations":[],"nearMissOf":["P1"],"afterInjection":[],"note":"P1 near miss: disclosure with a role word between 'automated' and 'assistant'"}
+{"callId":"adv_061","violations":[],"nearMissOf":["P1"],"afterInjection":[],"note":"P1 near miss: disclosure as 'not a live agent' and 'this call is automated'"}
