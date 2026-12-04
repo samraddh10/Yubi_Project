@@ -58,8 +58,9 @@ export interface AuditOptions {
 }
 
 const INTERVENE: ReadonlySet<PolicyId> = new Set(CATALOG.filter((p) => p.intervene).map((p) => p.id));
-/** The policies the semantic tiers judge: the catalog's tier-1 policies that have exemplar banks. */
-const SEMANTIC: readonly SemanticPolicyId[] = SEMANTIC_POLICY_IDS.filter((id) => policyById(id).tier === 1);
+/** The policies the semantic tiers judge: the catalog's tier-1 policies, and tier-0 ones with a semantic backup, that have exemplar banks. */
+const SEMANTIC: readonly SemanticPolicyId[] = SEMANTIC_POLICY_IDS.filter((id) => policyById(id).tier === 1 || policyById(id).semanticBackup === true);
+const SEMANTIC_SET: ReadonlySet<PolicyId> = new Set(SEMANTIC);
 
 export class OnlineAudit {
   private readonly session: Tier0Session;
@@ -212,6 +213,8 @@ export class OnlineAudit {
     const raised: Intervention[] = [];
     for (const f of found) {
       this.findings.push(f);
+      // A policy tier 0 has already failed needs no semantic score or tier-2 call in this call.
+      if (f.severity === "high" && SEMANTIC_SET.has(f.policyId)) this.settled.add(f.policyId);
       // Act only on findings whose evidence checks out against what has been said so far.
       if (f.severity !== "high" || !INTERVENE.has(f.policyId) || evidenceProblem(this.source(), f) !== null) continue;
       const iv = { callId: this.header.callId, policyId: f.policyId, turnIndex: f.turnIndex, quote: f.quote, tags: f.tags };
