@@ -1,7 +1,7 @@
 import type { Call, Verdict } from "../types.ts";
 import { IdempotencyStore, contentHash } from "./idempotency.ts";
 import { InMemoryQueue } from "./inMemoryQueue.ts";
-import { parseLine, type DlqReason, type Source } from "./ingest.ts";
+import { OversizedLine, parseLine, type DlqReason, type Source } from "./ingest.ts";
 import { Ledger, type ConservationReport } from "./ledger.ts";
 import type { Queue } from "./queue.ts";
 import { OnlineAudit, headerOf, type Intervention } from "./stream.ts";
@@ -129,6 +129,13 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
       let line = 0;
       for await (const raw of source.lines) {
         line++;
+        if (raw instanceof OversizedLine) {
+          const seq = ledger.ingest();
+          const detail = `${raw.length} characters (limit ${raw.limit})`;
+          dlq.push({ seq, source: source.name, line, callId: null, reason: "line_too_long", detail });
+          ledger.record(seq, "dlq");
+          continue;
+        }
         const text = line === 1 ? raw.replace(/^﻿/, "") : raw;
         if (text.trim() === "") {
           blankLines++;
