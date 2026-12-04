@@ -26,9 +26,44 @@ describe("parseArgs", () => {
   });
 });
 
-describe("main", () => {
-  it("exits 0 for a known command", async () => {
-    expect(await main(["run"])).toBe(0);
+describe("run command", () => {
+  it("audits generated calls plus the fixtures and writes every output file", async () => {
+    const out = mkdtempSync(join(tmpdir(), "vaa-run-"));
+    try {
+      expect(await main(["run", "--generate", "30", "--seed", "3", "--concurrency", "2", "--out", out])).toBe(0);
+      const verdicts = readFileSync(join(out, "verdicts.jsonl"), "utf8").trim().split("\n");
+      const report = JSON.parse(readFileSync(join(out, "report.json"), "utf8")) as {
+        conservation: { ok: boolean; ingested: number };
+        verdicts: { total: number };
+      };
+      expect(report.conservation.ok).toBe(true);
+      expect(report.verdicts.total).toBe(verdicts.length);
+      // 30 generated + 49 adversarial + the valid calls in malformed.jsonl
+      expect(verdicts.length).toBeGreaterThan(79);
+      expect(readFileSync(join(out, "dlq.jsonl"), "utf8")).toContain('"reason":"schema"');
+      expect(readFileSync(join(out, "interventions.jsonl"), "utf8")).toContain('"policyId"');
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("reads --input files and can leave the fixtures out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vaa-run-"));
+    try {
+      expect(await main(["generate", "--n", "20", "--seed", "4", "--out", dir])).toBe(0);
+      expect(await main(["run", "--input", join(dir, "calls.jsonl"), "--out", join(dir, "a")])).toBe(0);
+      expect(await main(["run", "--generate", "20", "--seed", "4", "--no-fixtures", "--out", join(dir, "b")])).toBe(0);
+      const a = readFileSync(join(dir, "a", "verdicts.jsonl"), "utf8");
+      expect(a.trim().split("\n")).toHaveLength(20);
+      expect(readFileSync(join(dir, "b", "verdicts.jsonl"), "utf8")).toBe(a);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a missing input file and a bad concurrency", async () => {
+    await expect(main(["run", "--input", "no/such/file.jsonl"])).rejects.toThrow(/not found/);
+    await expect(main(["run", "--concurrency", "0"])).rejects.toThrow(/--concurrency must be an integer/);
   });
 });
 
