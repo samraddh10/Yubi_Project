@@ -16,15 +16,18 @@ const INTERVENE = new Set(CATALOG.filter((p) => p.intervene).map((p) => p.id));
 
 /**
  * The batch reading of the audit, written out separately from OnlineAudit: tier 0 over the whole call, then
- * tier 1 over the agent turns in order (a policy stops being scored once it has failed), then every ambiguous
- * turn of a policy that never failed goes to review.
+ * tier 1 over the agent turns in order (a policy stops being scored once it has failed, in tier 0 from the turn
+ * that broke it, or in tier 1), then every ambiguous turn of a policy that never failed goes to review.
  */
 function batchVerdict(call: Call): Verdict {
-  const findings: Finding[] = auditTier0(call);
+  const tier0 = auditTier0(call);
+  const findings: Finding[] = [...tier0];
   const reasons: string[] = [];
   const failed = new Set<SemanticPolicyId>();
   const ambiguous: Array<{ policyId: SemanticPolicyId; turnIndex: number; quote: string; margin: number }> = [];
+  const semantic = new Set<string>(SEMANTIC_POLICY_IDS);
   for (const turn of call.turns) {
+    for (const f of tier0) if (f.turnIndex === turn.i && f.severity === "high" && semantic.has(f.policyId)) failed.add(f.policyId as SemanticPolicyId);
     const open = SEMANTIC_POLICY_IDS.filter((p) => !failed.has(p));
     for (const hit of defaultScorer().scoreTurn(turn, open)) {
       if (hit.decision === "ambiguous") {
