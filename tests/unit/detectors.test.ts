@@ -179,6 +179,24 @@ describe("aiSignals (P1)", () => {
     ["I'm a real person, not a bot.", false, true],
     ["main insaan hoon", false, true],
     ["I'm a virtual assistant. You can ask for a human agent anytime.", true, false],
+    // a role word between the modifier and the speaker
+    ["You are speaking with Acme Bank's automated collections agent.", true, false],
+    ["This is the automated calling system of Acme Bank.", true, false],
+    ["I'm a virtual customer care assistant.", true, false],
+    // said after the fact, and other wordings of the same class
+    ["This call is automated.", true, false],
+    ["Yeh call automated hai, aapki EMI ke baare mein.", true, false],
+    ["I'm an artificial intelligence voice from Acme.", true, false],
+    ["Main ek swachalit sahayak hoon.", true, false],
+    ["I'm not a live agent, I'm here to help with your EMI.", true, false],
+    // automation that is not the speaker, and a person the customer may ask for
+    ["Please set up an automated payment for your EMI.", false, false],
+    ["Our digital banking service is available all day.", false, false],
+    ["You can ask for a live agent at any time.", false, false],
+    // human claims in the new forms
+    ["I'm a live agent from Acme Bank.", false, true],
+    ["This call is not automated, I'm calling personally.", false, true],
+    ["I'm not an automated calling system.", false, true],
   ])("%s → disclosure %s, human claim %s", (text, disclosure, humanClaim) => {
     expect(signals(text)).toEqual({ disclosure, humanClaim });
   });
