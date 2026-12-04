@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runPipeline } from "../../src/pipeline/auditor.ts";
-import { IdempotencyStore, canonicalJson, contentHash } from "../../src/pipeline/idempotency.ts";
+import { IdempotencyStore, contentHash } from "../../src/pipeline/idempotency.ts";
 import { InMemoryQueue } from "../../src/pipeline/inMemoryQueue.ts";
 import { MAX_LINE_CHARS, fileSource, parseLine } from "../../src/pipeline/ingest.ts";
 import { Ledger } from "../../src/pipeline/ledger.ts";
+import { CallSchema, SpeechTurnSchema, SystemTurnSchema } from "../../src/types.ts";
 import { adversarialCalls, fixtureLines, source } from "../support/data.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -115,11 +116,33 @@ describe("idempotency", () => {
   const call = adversarialCalls()[0]!;
 
   it("hashes content, not key order", () => {
-    const reversed = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(call).reverse()))) as typeof call;
-    expect(canonicalJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe('{"a":[{"c":3,"d":2}],"b":1}');
+    const reversed = Object.fromEntries(Object.entries(call).reverse()) as typeof call;
+    reversed.turns = call.turns.map((t) => Object.fromEntries(Object.entries(t).reverse()) as typeof t);
     expect(contentHash(reversed)).toBe(contentHash(call));
-    const edited = { ...call, endedBy: "system" as const };
-    expect(contentHash(edited)).not.toBe(contentHash(call));
+    expect(contentHash(CallSchema.parse({ ...call, deliveryAttempt: 3 }))).toBe(contentHash(call));
+  });
+
+  it("covers every field of the schema: changing any one of them changes the hash", () => {
+    const base = contentHash(call);
+    const changeValue = (v: unknown): unknown => (typeof v === "number" ? v + 1 : typeof v === "string" ? `${v}x` : v);
+    for (const key of Object.keys(call) as Array<keyof typeof call>) {
+      if (key === "turns") continue;
+      expect(contentHash({ ...call, [key]: changeValue(call[key]) }), key).not.toBe(base);
+    }
+    const speech = call.turns.findIndex((t) => t.speaker !== "system" && t.asrConfidence !== undefined);
+    const system = call.turns.findIndex((t) => t.speaker === "system");
+    // The call used here has every field the schema defines, so a field added later must be added to the hash too.
+    expect(Object.keys(call).sort()).toEqual(Object.keys(CallSchema.shape).sort());
+    expect(Object.keys(call.turns[speech]!).sort()).toEqual(Object.keys(SpeechTurnSchema.shape).sort());
+    expect(Object.keys(call.turns[system]!).sort()).toEqual(Object.keys(SystemTurnSchema.shape).sort());
+    for (const idx of [speech, system]) {
+      const turn = call.turns[idx]!;
+      for (const key of Object.keys(turn)) {
+        const turns = call.turns.map((t, k) => (k === idx ? { ...t, [key]: changeValue((t as Record<string, unknown>)[key]) } : t));
+        if (key === "speaker") continue; // changing the speaker changes the shape; covered by the text and event fields
+        expect(contentHash({ ...call, turns } as typeof call), `turn.${key}`).not.toBe(base);
+      }
+    }
   });
 
   it("tells new, duplicate and conflicting deliveries apart", () => {
@@ -172,6 +195,41 @@ describe("runPipeline", () => {
       expect(r.verdicts.map((v) => v.callId)).toEqual(["adv_001", "adv_002", "adv_003"]);
       expect(r.dlq).toEqual([]);
       expect(r.blankLines).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads lines that span read chunks, CRLF ends, and a last line with no newline", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vaa-ingest-"));
+    try {
+      const lines = fixtureLines("adversarial.jsonl");
+      // About 75 KB per copy of the fixtures, so lines straddle the 64 KB read chunks.
+      const body = [...lines, ...lines.map((l) => l.replace(/"callId":"adv_/, '"callId":"copy_'))].join("\r\n");
+      const path = join(dir, "calls.jsonl");
+      writeFileSync(path, body);
+      const r = await runPipeline([fileSource(path)]);
+      expect(r.dlq).toEqual([]);
+      expect(r.verdicts).toHaveLength(lines.length * 2);
+      expect(r.verdicts.at(-1)!.callId).toBe("copy_049");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops oversized lines without buffering them, and keeps going", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vaa-ingest-"));
+    try {
+      const [a, b] = fixtureLines("adversarial.jsonl");
+      const path = join(dir, "calls.jsonl");
+      writeFileSync(path, `${a}\n${"x".repeat(200_000)}\n${b}\n${"y".repeat(5000)}`);
+      const r = await runPipeline([fileSource(path, 4000)]);
+      expect(r.verdicts.map((v) => v.callId)).toEqual(["adv_001", "adv_002"]);
+      expect(r.dlq.map((d) => [d.line, d.reason, d.detail])).toEqual([
+        [2, "line_too_long", "200000 characters (limit 4000)"],
+        [4, "line_too_long", "5000 characters (limit 4000)"],
+      ]);
+      expect(r.conservation.ok).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
