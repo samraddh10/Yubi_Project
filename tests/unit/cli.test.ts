@@ -39,13 +39,13 @@ describe("run command", () => {
       };
       expect(report.conservation.ok).toBe(true);
       expect(report.verdicts.total).toBe(verdicts.length);
-      // 30 family A + 20 family B + 58 adversarial + the valid calls in malformed.jsonl
-      expect(verdicts.length).toBeGreaterThan(108);
+      // 30 family A + 20 family B + 61 adversarial + the valid calls in malformed.jsonl
+      expect(verdicts.length).toBeGreaterThan(111);
       // Each labelled set is scored on its own: development, held-out, fixtures.
       expect(report.evaluation.map((e) => [e.name, e.calls])).toEqual([
         ["family A (development)", 30],
         ["family B (held-out)", 20],
-        ["adversarial fixtures", 58],
+        ["adversarial fixtures", 61],
       ]);
       expect(readFileSync(join(out, "dlq.jsonl"), "utf8")).toContain('"reason":"schema"');
       expect(readFileSync(join(out, "interventions.jsonl"), "utf8")).toContain('"policyId"');
