@@ -4,7 +4,7 @@ import { InMemoryQueue } from "./inMemoryQueue.ts";
 import { OversizedLine, parseLine, type DlqReason, type Source } from "./ingest.ts";
 import { Ledger, type ConservationReport } from "./ledger.ts";
 import type { Queue } from "./queue.ts";
-import { OnlineAudit, headerOf, type Intervention } from "./stream.ts";
+import { OnlineAudit, headerOf, type AuditOptions, type Escalation, type Intervention } from "./stream.ts";
 
 /**
  * The batch pipeline: sources → ingest (validate, dedupe) → bounded queue → worker pool → verdicts.
@@ -17,15 +17,34 @@ export interface AuditOutcome {
   verdict: Verdict;
   interventions: Intervention[];
   turnMicros: number[];
+  /** What became of each turn tier 1 found ambiguous. */
+  escalations: Escalation[];
 }
 
-/** Audits one finished call by replaying it turn by turn, exactly as online mode would see it. */
-export function auditCall(call: Call): AuditOutcome {
-  const online = new OnlineAudit(headerOf(call));
+function replay(call: Call, opts: AuditOptions): OnlineAudit {
+  const online = new OnlineAudit(headerOf(call), opts);
   online.start();
   for (const turn of call.turns) online.push(turn);
-  const verdict = online.end();
-  return { verdict, interventions: [...online.raised], turnMicros: online.turnMicros };
+  return online;
+}
+
+function outcome(online: OnlineAudit, verdict: Verdict): AuditOutcome {
+  return { verdict, interventions: [...online.raised], turnMicros: online.turnMicros, escalations: [...online.escalations] };
+}
+
+/**
+ * Audits one finished call by replaying it turn by turn, exactly as online mode would see it.
+ * Synchronous: ambiguous turns go to human review. Use auditCallAsync() to send them to a tier-2 judge.
+ */
+export function auditCall(call: Call, opts: Omit<AuditOptions, "judge"> = {}): AuditOutcome {
+  const online = replay(call, opts);
+  return outcome(online, online.end());
+}
+
+/** Like auditCall(), but ambiguous turns go to `opts.judge` first. */
+export async function auditCallAsync(call: Call, opts: AuditOptions = {}): Promise<AuditOutcome> {
+  const online = replay(call, opts);
+  return outcome(online, await online.endAsync());
 }
 
 export interface WorkItem {
@@ -70,6 +89,8 @@ export interface PipelineResult {
   dlq: DlqEntry[];
   duplicates: DuplicateEntry[];
   interventions: Intervention[];
+  /** In input order. */
+  escalations: Escalation[];
   conservation: ConservationReport;
   blankLines: number;
   turns: number;
@@ -92,7 +113,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
   const ledger = new Ledger();
   const idempotency = new IdempotencyStore();
 
-  const verdicts: Array<{ seq: number; verdict: Verdict; interventions: Intervention[] }> = [];
+  const verdicts: Array<{ seq: number; verdict: Verdict; interventions: Intervention[]; escalations: Escalation[] }> = [];
   const dlq: DlqEntry[] = [];
   const duplicates: DuplicateEntry[] = [];
   const where = new Map<number, { source: string; line: number }>();
@@ -110,7 +131,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
       const t0 = performance.now();
       try {
         const out = await audit(item.call);
-        verdicts.push({ seq: item.seq, verdict: out.verdict, interventions: out.interventions });
+        verdicts.push({ seq: item.seq, verdict: out.verdict, interventions: out.interventions, escalations: out.escalations });
         for (const us of out.turnMicros) turnMicros.push(us);
         turns += item.call.turns.length;
         ledger.record(item.seq, "verdict");
@@ -178,6 +199,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
     dlq,
     duplicates,
     interventions: verdicts.flatMap((v) => v.interventions),
+    escalations: verdicts.flatMap((v) => v.escalations),
     conservation: ledger.check({ verdicts: verdicts.length, dlq: dlq.length, duplicates: duplicates.length }),
     blankLines,
     turns,
