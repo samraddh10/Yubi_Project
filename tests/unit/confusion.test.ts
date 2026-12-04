@@ -101,7 +101,19 @@ describe("evaluateSet", () => {
     expect(e.callLevel.falseAlarms).toMatchObject({ k: 1, n: 3 });
     expect(e.byTag.hinglish).toMatchObject({ violatingCalls: 2, compliantCalls: 1, recall: { k: 1, n: 2 }, falseAlarms: { k: 1, n: 1 } });
     expect(e.micro.recall).toMatchObject({ k: 2, n: 4 });
-    expect(formatEvaluation(e)).toContain("P3       3    2    1    1");
+    expect(formatEvaluation(e)).toMatch(/ P3 +3 +2 +1 +1 /);
+  });
+
+  it("keeps the count columns apart and aligned, even at counts of 1,000 or more", () => {
+    const big = { ...e, policies: e.policies.map((x) => (x.policyId === "P8" ? { ...x, positives: 221, tp: 145, fp: 1422, fn: 76 } : x)) };
+    const lines = formatEvaluation(big).split("\n");
+    const header = lines.find((l) => l.includes("policy"))!;
+    const row = lines.find((l) => l.startsWith("    P8"))!;
+    expect(row).toMatch(/ P8 +221 +145 +1,422 +76 /);
+    // Each count ends where its header label ends.
+    for (const [label, value] of [["pos", "221"], ["TP", "145"], ["FP", "1,422"], ["FN", "76"]] as const) {
+      expect(row.indexOf(` ${value} `) + value.length + 1, label).toBe(header.indexOf(` ${label} `) + label.length + 1);
+    }
   });
 });
 
