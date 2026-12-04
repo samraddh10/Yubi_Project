@@ -24,13 +24,17 @@ function isNo(view: TurnView, j: number): boolean {
   return !NO_INTERJECTION_NEXT.has(next.w);
 }
 
+/** True when token j is an English negator ("not", "never", "no one"; not the interjection "No, please"). */
+export function isNegator(view: TurnView, j: number): boolean {
+  return EN_NEGATORS.has(view.tokens[j]!.w) || isNo(view, j);
+}
+
 /** True when an English negator governs token i: within `window` tokens before it, in its clause, with no "and"/"then" in between. */
 export function negatedBefore(view: TurnView, i: number, window = 5): boolean {
   for (let j = i - 1; j >= 0 && j >= i - window; j--) {
     if (view.clause[j] !== view.clause[i]) return false;
-    const w = view.tokens[j]!.w;
-    if (SCOPE_BREAKS.has(w)) return false;
-    if (EN_NEGATORS.has(w) || isNo(view, j)) return true;
+    if (SCOPE_BREAKS.has(view.tokens[j]!.w)) return false;
+    if (isNegator(view, j)) return true;
   }
   return false;
 }
