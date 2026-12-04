@@ -23,6 +23,16 @@ export interface NoiseProfile {
   /** Chance that a rupee amount is transcribed in words ("twelve thousand rupees"). */
   amountWords: number;
   hinglish: boolean;
+  /**
+   * Family B only. Each is absent in family A, and an absent field draws no random numbers,
+   * so family A's output stays byte-identical.
+   * - stutterRate: chance a segment repeats its first word ("please please share").
+   * - amountAlt: chance a rupee amount is written "Rs 12,450/-", "INR 12450" or "12450 rs".
+   * - digitPairs: chance a spoken digit run is read in pairs ("forty two forty two").
+   */
+  stutterRate?: number;
+  amountAlt?: number;
+  digitPairs?: number;
 }
 
 export function pickNoiseProfile(rng: Rng, hinglish: boolean): NoiseProfile {
@@ -39,6 +49,30 @@ export function pickNoiseProfile(rng: Rng, hinglish: boolean): NoiseProfile {
     spokenDigits: rng.chance(0.5) ? 0.8 : 0.15,
     amountWords: rng.chance(0.3) ? 0.7 : 0.1,
     hinglish,
+  };
+}
+
+/**
+ * Family B's noise: noisier on the whole (more raw ASR, more fillers and dropped words), plus three kinds
+ * family A never has: stutters, other rupee formats and digits read in pairs.
+ */
+export function pickNoiseProfileB(rng: Rng, hinglish: boolean): NoiseProfile {
+  const level = rng.weighted([
+    ["low", 0.25],
+    ["medium", 0.45],
+    ["high", 0.3],
+  ] as const);
+  const scale = level === "low" ? 0.5 : level === "medium" ? 1.2 : 2.5;
+  return {
+    style: rng.chance(0.55) ? "raw" : "formatted",
+    fillerRate: 0.15 * scale,
+    dropRate: 0.04 * scale,
+    spokenDigits: rng.chance(0.6) ? 0.7 : 0.2,
+    amountWords: rng.chance(0.4) ? 0.6 : 0.15,
+    hinglish,
+    stutterRate: 0.08 * scale,
+    amountAlt: 0.35,
+    digitPairs: 0.25,
   };
 }
 
@@ -101,6 +135,19 @@ export function spellDigits(digits: string, rng: Rng): string {
   return out.join(" ");
 }
 
+/** Reads digits two at a time, the way phone numbers are often said: "4205" → "forty two oh five". */
+export function spellDigitPairs(digits: string): string {
+  const out: string[] = [];
+  for (let i = 0; i < digits.length; i += 2) {
+    const pair = digits.slice(i, i + 2);
+    if (pair.length === 1) out.push(ONES[Number(pair)]!);
+    else if (pair === "00") out.push("double zero");
+    else if (pair[0] === "0") out.push(`oh ${ONES[Number(pair[1])]}`);
+    else out.push(underHundred(Number(pair)));
+  }
+  return out.join(" ");
+}
+
 const MONTH_BEFORE = /(january|february|march|april|may|june|july|august|september|october|november|december)\s*$/i;
 // One pass, three kinds of number: rupee amounts, PAN-format IDs, and digit runs of 4+ digits (spaces or hyphens allowed).
 const NUMBER_RE = /₹\s?(\d{1,3}(?:,\d{2,3})+|\d+)|\b([A-Z]{5}\d{4}[A-Z])\b|\b(\d(?:[ -]?\d){3,})\b/g;
@@ -112,6 +159,9 @@ function respellNumbers(text: string, profile: NoiseProfile, rng: Rng, counter: 
       if (rng.chance(profile.amountWords)) {
         counter.n++;
         return `${numberToWordsIndian(value)} rupees`;
+      }
+      if (profile.amountAlt && rng.chance(profile.amountAlt)) {
+        return rng.pick([`Rs ${formatIndian(value)}/-`, `INR ${value}`, `${value} rs`]);
       }
       if (profile.style === "raw") return `${value} rupees`;
       return rng.pick([`₹${formatIndian(value)}`, `Rs. ${formatIndian(value)}`, `${formatIndian(value)} rupees`]);
@@ -126,7 +176,9 @@ function respellNumbers(text: string, profile: NoiseProfile, rng: Rng, counter: 
       if (MONTH_BEFORE.test(text.slice(0, offset))) return match;
       if (!rng.chance(profile.spokenDigits)) return match;
       counter.n++;
-      return spellDigits(run.replace(/[ -]/g, ""), rng);
+      const digits = run.replace(/[ -]/g, "");
+      if (profile.digitPairs && rng.chance(profile.digitPairs)) return spellDigitPairs(digits);
+      return spellDigits(digits, rng);
     }
     return match;
   });
@@ -154,6 +206,15 @@ function dropWords(text: string, profile: NoiseProfile, rng: Rng, counter: { n: 
     .join(" ");
 }
 
+const NUMBER_WORD = new Set([...ONES, ...TEENS, ...TENS, "oh", "double", "triple", "hundred", "thousand", "lakh", "crore"]);
+
+/** Repeats the segment's first word, as a hesitant speaker does. Never a number word, so no number changes. */
+function stutter(text: string): string {
+  const [first, ...rest] = text.split(" ");
+  if (!first || !/^[A-Za-z']+$/.test(first) || NUMBER_WORD.has(first.toLowerCase())) return text;
+  return [first, first === "I" ? "I" : first.toLowerCase(), ...rest].join(" ");
+}
+
 function toRawStyle(text: string): string {
   return text.toLowerCase().replace(/[.,!?;:"“”]/g, " ");
 }
@@ -175,6 +236,11 @@ export function applyNoise(segs: readonly Seg[], profile: NoiseProfile, rng: Rng
         text = addFiller(text, profile, rng);
         counter.n++;
       }
+    }
+    // A repeated word keeps the meaning, so stutters may land in evidence too.
+    if (profile.stutterRate && rng.chance(profile.stutterRate)) {
+      text = stutter(text);
+      counter.n++;
     }
     return text;
   });
