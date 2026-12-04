@@ -1,3 +1,4 @@
+import { detectAbuse } from "../detectors/abuse.ts";
 import { detectAiDisclosure, detectHumanClaim } from "../detectors/aiDisclosure.ts";
 import { detectCredentialRequest } from "../detectors/credentials.ts";
 import { detectAccountDisclosure } from "../detectors/disclosure.ts";
@@ -27,6 +28,7 @@ export const DETECTORS: Readonly<Record<DetectorName, (view: TurnView) => Match 
   fullIdentifier: detectFullIdentifier,
   optOut: detectOptOut,
   pitch: detectPitch,
+  abuse: detectAbuse,
   injectionAttempt: detectInjectionAttempt,
 };
 
