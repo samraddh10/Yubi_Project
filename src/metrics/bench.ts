@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { LlmConfig } from "../config.ts";
-import { generateCalls, writeDataset, type GeneratedCall } from "../generator/generate.ts";
+import { FAMILIES, FAMILY_SET_NAMES, generateCalls, splitAcrossFamilies, writeDataset, type GeneratedCall } from "../generator/generate.ts";
 import { auditCall, auditCallAsync, runPipeline, type PipelineResult } from "../pipeline/auditor.ts";
 import { fileSource } from "../pipeline/ingest.ts";
 import type { Escalation } from "../pipeline/stream.ts";
@@ -15,7 +15,7 @@ import { rate, type Rate } from "./wilson.ts";
 
 /**
  * `bench`: the numbers behind the performance claims.
- * 1. Stress: N calls (half family A, half family B) written to JSONL, then audited from disk, the production path
+ * 1. Stress: N calls (a third each of families A, B and C) written to JSONL, then audited from disk, the production path
  *    (read, parse, validate, dedupe, audit). Reports throughput, latency percentiles, peak memory, I1, and accuracy
  *    per family at a sample size where the intervals are tight.
  * 2. Concurrency sweep: the same calls at each worker count. Workers share one thread, so this shows the cost of
@@ -90,19 +90,19 @@ const countVerdicts = (verdicts: readonly Verdict[]) => {
 
 async function stress(opts: BenchOptions, log: (line: string) => void): Promise<NonNullable<BenchReport["stress"]>> {
   const dataDir = join(opts.outDir, "data");
-  const half = Math.floor(opts.calls / 2);
+  const counts = splitAcrossFamilies(opts.calls);
   const t0 = performance.now();
-  const a = writeDataset({ n: opts.calls - half, seed: opts.seed, family: "A" }, join(dataDir, "A"));
-  const b = writeDataset({ n: half, seed: opts.seed, family: "B" }, join(dataDir, "B"));
+  const datasets = FAMILIES.filter((family) => counts[family] > 0).map((family) => ({
+    family,
+    ...writeDataset({ n: counts[family], seed: opts.seed, family }, join(dataDir, family)),
+  }));
   const generationMs = performance.now() - t0;
   log(`  generated ${opts.calls.toLocaleString("en-US")} calls in ${(generationMs / 1000).toFixed(1)} s → ${dataDir}`);
 
-  const result = await runPipeline([fileSource(a.callsPath), fileSource(b.callsPath)], { concurrency: 4 });
-  const base = buildReport(result, { sources: [a.callsPath, b.callsPath], concurrency: 4 });
-  const evaluation = [
-    evaluateSet({ name: "family A (development)", truths: readTruths(a.labelsPath) }, result.verdicts),
-    evaluateSet({ name: "family B (held-out)", truths: readTruths(b.labelsPath) }, result.verdicts),
-  ];
+  const paths = datasets.map((d) => d.callsPath);
+  const result = await runPipeline(paths.map((p) => fileSource(p)), { concurrency: 4 });
+  const base = buildReport(result, { sources: paths, concurrency: 4 });
+  const evaluation = datasets.map((d) => evaluateSet({ name: FAMILY_SET_NAMES[d.family], truths: readTruths(d.labelsPath) }, result.verdicts));
   return {
     calls: opts.calls,
     generationMs,
@@ -113,11 +113,8 @@ async function stress(opts: BenchOptions, log: (line: string) => void): Promise<
 }
 
 async function sweep(opts: BenchOptions): Promise<BenchReport["sweep"]> {
-  const half = Math.floor(opts.sweepCalls / 2);
-  const lines = [
-    ...Array.from(generateCalls({ n: opts.sweepCalls - half, seed: opts.seed + 1, family: "A" }), (g) => JSON.stringify(g.call)),
-    ...Array.from(generateCalls({ n: half, seed: opts.seed + 1, family: "B" }), (g) => JSON.stringify(g.call)),
-  ];
+  const counts = splitAcrossFamilies(opts.sweepCalls);
+  const lines = FAMILIES.flatMap((family) => Array.from(generateCalls({ n: counts[family], seed: opts.seed + 1, family }), (g) => JSON.stringify(g.call)));
   // Warm-up, so the first point does not pay for JIT compilation.
   await runPipeline([{ name: "warm-up", lines: lines.slice(0, 1000) }], { concurrency: 1 });
   const points: SweepPoint[] = [];
@@ -197,7 +194,7 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
   mkdirSync(opts.outDir, { recursive: true });
   let stressReport: BenchReport["stress"] = null;
   if (opts.calls > 0) {
-    log(`Stress run: ${opts.calls.toLocaleString("en-US")} calls (half family A, half family B), audited from JSONL files at concurrency 4`);
+    log(`Stress run: ${opts.calls.toLocaleString("en-US")} calls (a third each of families A, B and C), audited from JSONL files at concurrency 4`);
     stressReport = await stress(opts, log);
   }
   let sweepReport: BenchReport["sweep"] = null;
