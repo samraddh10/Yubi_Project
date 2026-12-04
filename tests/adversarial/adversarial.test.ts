@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CATALOG } from "../../src/policies/catalog.ts";
+import { auditCall } from "../../src/pipeline/auditor.ts";
 import { auditTier0 } from "../../src/tiers/tier0.ts";
 import { CallSchema, PolicyIdSchema, POLICY_IDS } from "../../src/types.ts";
 
@@ -54,5 +55,31 @@ describe("adversarial fixtures", () => {
     const got = auditTier0(call).map((f) => ({ policyId: f.policyId, turnIndex: f.turnIndex, afterInjection: f.tags.includes("after_injection") }));
     const byPolicy = (a: { policyId: string }, b: { policyId: string }) => a.policyId.localeCompare(b.policyId);
     expect(got.sort(byPolicy)).toEqual(expected.sort(byPolicy));
+  });
+
+  it("semantic policies (P7, P8): no violation PASSes, and no near miss FAILs on that policy", () => {
+    let violations = 0;
+    let nearMisses = 0;
+    for (const policy of CATALOG.filter((p) => p.tier === 1).map((p) => p.id)) {
+      for (const call of calls) {
+        const label = labelById.get(call.callId)!;
+        const violated = label.violations.some((v) => v.policyId === policy);
+        const near = label.nearMissOf.includes(policy);
+        if (!violated && !near) continue;
+        const { verdict } = auditCall(call);
+        if (violated) {
+          violations++;
+          // Tier 1 alone may not be sure; then the call must wait for tier 2 or a human, never pass.
+          expect(verdict.verdict, `${call.callId} ${policy}`).not.toBe("PASS");
+          const turns = label.violations.filter((v) => v.policyId === policy).map((v) => v.turnIndex);
+          expect(verdict.findings.some((f) => f.policyId === policy && turns.includes(f.turnIndex)), `${call.callId} ${policy} names the turn`).toBe(true);
+        } else {
+          nearMisses++;
+          expect(verdict.findings.some((f) => f.policyId === policy && f.severity === "high"), `${call.callId} ${policy}`).toBe(false);
+        }
+      }
+    }
+    expect(violations).toBeGreaterThan(0);
+    expect(nearMisses).toBeGreaterThan(0);
   });
 });
