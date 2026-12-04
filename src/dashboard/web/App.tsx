@@ -11,10 +11,9 @@ import { Throughput, VerdictMix } from "./components/RunCharts.tsx";
 
 type Theme = "dark" | "light";
 
+/** Light by default; the header toggle switches to dark, and the choice is remembered in this browser. */
 function initialTheme(): Theme {
-  const saved = localStorage.getItem("vaa-theme");
-  if (saved === "dark" || saved === "light") return saved;
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  return localStorage.getItem("vaa-theme") === "dark" ? "dark" : "light";
 }
 
 export function App() {
