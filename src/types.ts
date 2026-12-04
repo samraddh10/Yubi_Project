@@ -36,14 +36,26 @@ export type SystemTurn = z.infer<typeof SystemTurnSchema>;
 export const TurnSchema = z.discriminatedUnion("speaker", [SpeechTurnSchema, SystemTurnSchema]);
 export type Turn = z.infer<typeof TurnSchema>;
 
-/** True when `tz` is an IANA time zone this runtime knows, e.g. "Asia/Kolkata". */
+const timeZoneCache = new Map<string, boolean>();
+/** Enough for every IANA zone; past it, answers are computed but not stored, so junk input cannot grow the cache. */
+const TIME_ZONE_CACHE_LIMIT = 1024;
+
+/**
+ * True when `tz` is an IANA time zone this runtime knows, e.g. "Asia/Kolkata".
+ * Building an Intl.DateTimeFormat is slow (tens of µs), and every call is validated, so answers are cached.
+ */
 export function isValidTimeZone(tz: string): boolean {
+  const cached = timeZoneCache.get(tz);
+  if (cached !== undefined) return cached;
+  let valid: boolean;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
+    valid = true;
   } catch {
-    return false;
+    valid = false;
   }
+  if (timeZoneCache.size < TIME_ZONE_CACHE_LIMIT) timeZoneCache.set(tz, valid);
+  return valid;
 }
 
 /**
