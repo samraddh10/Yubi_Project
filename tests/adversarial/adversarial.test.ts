@@ -60,7 +60,8 @@ describe("adversarial fixtures", () => {
   it("semantic policies (P7, P8): no violation PASSes, and no near miss FAILs on that policy", () => {
     let violations = 0;
     let nearMisses = 0;
-    for (const policy of CATALOG.filter((p) => p.tier === 1).map((p) => p.id)) {
+    // P8 is tier 1; P7 is tier 0 with tier 1 as a backup, and its near misses must not FAIL on either tier.
+    for (const policy of CATALOG.filter((p) => p.tier === 1 || p.semanticBackup).map((p) => p.id)) {
       for (const call of calls) {
         const label = labelById.get(call.callId)!;
         const violated = label.violations.some((v) => v.policyId === policy);
