@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CallSchema, FindingSchema, VerdictSchema } from "../../src/types.ts";
+import { CallSchema, FindingSchema, VerdictSchema, isValidTimeZone } from "../../src/types.ts";
 
 const validCall = () => ({
   callId: "c_000001",
@@ -47,5 +47,20 @@ describe("FindingSchema and VerdictSchema", () => {
     expect(FindingSchema.safeParse({ ...finding, policyId: "P9" }).success).toBe(false);
     expect(FindingSchema.safeParse({ ...finding, tier: 3 }).success).toBe(false);
     expect(VerdictSchema.safeParse({ callId: "c1", verdict: "MAYBE", findings: [], reasons: [] }).success).toBe(false);
+  });
+});
+
+describe("isValidTimeZone", () => {
+  it("answers the same on repeat calls (answers are cached) and is not fooled by junk", () => {
+    for (let k = 0; k < 3; k++) {
+      expect(isValidTimeZone("Asia/Kolkata")).toBe(true);
+      expect(isValidTimeZone("America/St_Johns")).toBe(true);
+      expect(isValidTimeZone("Mars/Olympus_Mons")).toBe(false);
+      expect(isValidTimeZone("")).toBe(false);
+    }
+    // More distinct junk names than the cache holds: answers stay right once it is full.
+    for (let k = 0; k < 1500; k++) expect(isValidTimeZone(`Nowhere/Zone_${k}`)).toBe(false);
+    expect(isValidTimeZone("Europe/London")).toBe(true);
+    expect(isValidTimeZone("Nowhere/Zone_x")).toBe(false);
   });
 });
