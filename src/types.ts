@@ -109,6 +109,11 @@ export const VerdictSchema = z.object({
   findings: z.array(FindingSchema),
   /** Why the call needs a human, when verdict is NEEDS_REVIEW. */
   reasons: z.array(z.string()),
+  /**
+   * How the input adapter mapped the call from another format, and every default it assumed, e.g.
+   * "mapped:speaker=role" or "customerTimezone:assumed:Asia/Kolkata". Absent for calls in the documented format.
+   */
+  input: z.array(z.string()).optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 
