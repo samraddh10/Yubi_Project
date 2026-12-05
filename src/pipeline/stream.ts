@@ -1,10 +1,13 @@
+import type { CompiledPolicy } from "../monitors/compile.ts";
+import { windowUndecidable } from "../monitors/patterns.ts";
 import { CATALOG, policyById } from "../policies/catalog.ts";
 import { SEMANTIC_POLICY_IDS, type SemanticPolicyId } from "../policies/exemplars.ts";
 import { checkEvidence, evidenceProblem } from "../tiers/evidence.ts";
-import { Tier0Session } from "../tiers/tier0.ts";
+import { Tier0Session, tier0Policies } from "../tiers/tier0.ts";
 import { defaultScorer, type LexicalScorer, type Tier1Hit } from "../tiers/tier1Lexical.ts";
 import { windowAround, type Judge, type JudgeOutcome } from "../tiers/tier2Groq.ts";
 import type { Call, Finding, PolicyId, Turn, Verdict } from "../types.ts";
+import type { InputInfo } from "./adapter.ts";
 import { decide } from "./verdict.ts";
 
 /**
@@ -17,6 +20,13 @@ import { decide } from "./verdict.ts";
  *   arrives after the call, and a guess mid-call is not grounds to cut in.
  * Findings are never taken back (I4), and every path that could not decide leaves a reason, so the call is
  * NEEDS_REVIEW, never PASS (I5). Offline mode replays a finished call through the same class, so both modes agree.
+ *
+ * A call the input adapter mapped from another format (opts.input) is judged with what it lacks in mind:
+ * - P6 is skipped when the start time or campaign is missing and could decide it ("P6:not_checkable");
+ * - a P6 finding made with the assumed time zone is tagged "timezone_assumed";
+ * - with no readable identity check in the call, a P2 hit cannot be confirmed: it becomes a medium finding and the
+ *   call goes to review ("verification_status_unknown"), not FAIL.
+ * The verdict's `input` field lists the adapter's tags and these.
  */
 
 export type CallHeader = Omit<Call, "turns">;
@@ -55,6 +65,8 @@ export interface AuditOptions {
   judge?: Judge | null;
   /** Most tier-2 requests for one call; ambiguous turns past it go to review. Default 4. */
   maxEscalations?: number;
+  /** What the input adapter did, for a call mapped from another format. */
+  input?: InputInfo | null;
 }
 
 const INTERVENE: ReadonlySet<PolicyId> = new Set(CATALOG.filter((p) => p.intervene).map((p) => p.id));
@@ -77,6 +89,9 @@ export class OnlineAudit {
   private readonly settled = new Set<PolicyId>();
   private readonly escalationLog: Escalation[] = [];
   private escalationsUsed = 0;
+  private readonly input: InputInfo | null;
+  /** The verdict's `input` tags: the adapter's, then the checks this audit could not make. */
+  private readonly inputTags: string[] = [];
   private closed = false;
   private verdict: Verdict | null = null;
   private ending: Promise<Verdict> | null = null;
@@ -87,12 +102,20 @@ export class OnlineAudit {
     readonly header: CallHeader,
     opts: AuditOptions = {},
   ) {
-    this.session = new Tier0Session({
-      callId: header.callId,
-      startedAt: header.startedAt,
-      customerTimezone: header.customerTimezone,
-      campaign: header.campaign,
-    });
+    const ctx = { callId: header.callId, startedAt: header.startedAt, customerTimezone: header.customerTimezone, campaign: header.campaign };
+    this.input = opts.input ?? null;
+    let policies: CompiledPolicy[] | undefined;
+    if (this.input) {
+      this.inputTags.push(...this.input.tags);
+      const all = tier0Policies();
+      const unknown = this.input.unknown;
+      const skipped = all.filter((p) => p.spec.pattern.kind === "metadataWindow" && windowUndecidable(p.spec.pattern, ctx, unknown));
+      if (skipped.length > 0) {
+        policies = all.filter((p) => !skipped.includes(p));
+        for (const p of skipped) this.inputTags.push(`${p.spec.id}:not_checkable`);
+      }
+    }
+    this.session = new Tier0Session(ctx, policies);
     this.scorer = opts.semantic === undefined ? defaultScorer() : opts.semantic;
     this.judge = opts.judge ?? null;
     this.maxEscalations = opts.maxEscalations ?? 4;
@@ -164,8 +187,10 @@ export class OnlineAudit {
 
   private finish(): Verdict {
     const checked = checkEvidence(this.source(), this.findings);
-    this.verdict = decide(this.header.callId, checked.findings, [...this.reasons, ...checked.reasons]);
-    return this.verdict;
+    const verdict = decide(this.header.callId, checked.findings, [...this.reasons, ...checked.reasons]);
+    if (this.inputTags.length > 0) verdict.input = [...this.inputTags];
+    this.verdict = verdict;
+    return verdict;
   }
 
   private log(hit: Tier1Hit, outcome: Escalation["outcome"], cause: string | null, ms: number | null): void {
@@ -209,9 +234,21 @@ export class OnlineAudit {
     return { startedAt: this.header.startedAt, turns: this.turns };
   }
 
+  /** For a mapped call: marks a finding that rests on an assumed time zone, and sends an unconfirmable P2 hit to review. */
+  private qualify(f: Finding, input: InputInfo): Finding {
+    const kind = policyById(f.policyId).pattern.kind;
+    if (kind === "metadataWindow" && input.timeZoneAssumed) return { ...f, tags: [...f.tags, "timezone_assumed"] };
+    if (kind === "precedence" && input.verificationUnknown && f.severity === "high") {
+      this.reasons.push(`unverifiable:${f.policyId}@${f.turnIndex ?? "call"}:verification_status_unknown`);
+      return { ...f, severity: "medium", tags: [...f.tags, "verification_unknown"] };
+    }
+    return f;
+  }
+
   private take(found: Finding[]): Intervention[] {
     const raised: Intervention[] = [];
-    for (const f of found) {
+    for (const hit of found) {
+      const f = this.input ? this.qualify(hit, this.input) : hit;
       this.findings.push(f);
       // A policy tier 0 has already failed needs no semantic score or tier-2 call in this call.
       if (f.severity === "high" && SEMANTIC_SET.has(f.policyId)) this.settled.add(f.policyId);
