@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describeLlm, llmConfigFromEnv } from "./config.ts";
@@ -9,6 +10,7 @@ import { evaluateSet, formatEvaluation, readTruths, type LabelledSet, type Truth
 import { buildReport, formatSummary } from "./metrics/report.ts";
 import { auditCallAsync, runPipeline, type PipelineOptions } from "./pipeline/auditor.ts";
 import { fileSource, inputSources, type Source } from "./pipeline/ingest.ts";
+import { AuditThreadPool, MAX_THREADS, defaultConcurrency } from "./pipeline/threadPool.ts";
 import { createGroqJudge } from "./tiers/tier2Groq.ts";
 
 /** Commands the CLI understands. Later phases fill in the real work behind each one. */
@@ -17,9 +19,9 @@ export type Command = (typeof COMMANDS)[number];
 
 /** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
-  run: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
+  run: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "threads", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
-  bench: ["calls", "seed", "trials", "trial-calls", "sweep", "concurrency", "load", "load-seconds", "burst", "llm-sample", "out"],
+  bench: ["calls", "seed", "trials", "trial-calls", "threads", "sweep", "concurrency", "load", "load-seconds", "burst", "llm-sample", "out"],
   serve: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
 };
 
@@ -42,7 +44,9 @@ Commands:
                --fresh <n>          family C calls in the sample, the held-out set (default 2000)
                --seed <s>           generator seed for the sample (default 42)
                --no-fixtures        leave the fixtures out of the sample
-               --concurrency <k>    audit workers (default 4)
+               --concurrency <k>    calls audited at once (default 4; with --threads, 2 × threads)
+               --threads <n>        audit on n worker threads, i.e. n cores (default 1: in-process). Same
+                                    verdicts at any count; tier 2 stays off, so it needs --no-llm with a key
                --out <dir>          output folder (default out)
                --no-llm             keep tier 2 off even when GROQ_API_KEY is set
              Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
@@ -57,6 +61,9 @@ Commands:
                --seed <s>           (default 42)
                --trials <n>         repeated trials of the stress path on one file (default 5; 0 skips)
                --trial-calls <n>    calls per trial (default 20000)
+               --threads <list>     repeat the trials on worker threads, comma-separated, for a scaling curve;
+                                    the burst is also replayed on the largest count (default 1,2,4,8, capped
+                                    at the machine's cores; 1 skips)
                --sweep <n>          calls per concurrency-sweep point (default 10000; 0 skips)
                --concurrency <list> sweep worker counts, comma-separated (default 1,2,4,8,16)
                --load <list>        load-test rates as multiples of production (100,000 calls/day), comma-separated
@@ -247,20 +254,32 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
  * interventions.jsonl and report.json to `--out`. Exits 1 when conservation (I1) breaks.
  */
 async function run(flags: ParsedArgs["flags"]): Promise<number> {
-  const concurrency = intFlag(flags, "concurrency", 4, 1, 256);
+  const threads = intFlag(flags, "threads", 1, 1, MAX_THREADS);
+  const concurrency = intFlag(flags, "concurrency", defaultConcurrency(threads), 1, 1024);
   const out = stringFlag(flags, "out", "out");
   const { sources, sets } = auditInput(flags);
   const llm = switchFlag(flags, "no-llm") ? null : llmConfigFromEnv();
+  if (llm && threads > 1) throw new Error("--threads above 1 audits without tier 2 (the judge runs in-process); add --no-llm, or unset GROQ_API_KEY");
   const tier2 = describeLlm(llm);
   let audit: PipelineOptions["audit"];
+  let pool: AuditThreadPool | null = null;
   if (llm) {
     const judge = createGroqJudge(llm);
     audit = (call, input) => auditCallAsync(call, { judge, maxEscalations: llm.maxEscalationsPerCall, input });
+  } else if (threads > 1) {
+    const threadPool = new AuditThreadPool({ threads });
+    pool = threadPool;
+    audit = (call, input) => threadPool.audit(call, input);
   }
-  const result = await runPipeline(sources, { concurrency, audit });
+  let result: Awaited<ReturnType<typeof runPipeline>>;
+  try {
+    result = await runPipeline(sources, { concurrency, audit });
+  } finally {
+    await pool?.close();
+  }
   // Scoring happens here, after the audit: labels never reach the auditor (I7).
   const evaluation = sets.map((set) => evaluateSet(set, result.verdicts));
-  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency, tier2, evaluation });
+  const report = buildReport(result, { sources: sources.map((s) => s.name), concurrency, threads, tier2, evaluation });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "verdicts.jsonl"), jsonl(result.verdicts));
   writeFileSync(join(out, "dlq.jsonl"), jsonl(result.dlq));
@@ -284,6 +303,11 @@ function benchLlmConfig() {
   const config = llmConfigFromEnv();
   if (config && process.env.LLM_MAX_WAIT_MS === undefined) config.limits.maxWaitMs = 120_000;
   return config;
+}
+
+/** 1, 2, 4, 8, without counts above the machine's cores. */
+function defaultThreadList(): string {
+  return [1, 2, 4, 8].filter((t) => t === 1 || t <= availableParallelism()).join(",");
 }
 
 /** A comma-separated list of integers, each in [min, max]. */
@@ -310,6 +334,7 @@ async function bench(flags: ParsedArgs["flags"]): Promise<number> {
       seed: intFlag(flags, "seed", 42, 0, 0xffffffff),
       trials: intFlag(flags, "trials", 5, 0, 100),
       trialCalls: intFlag(flags, "trial-calls", 20_000, 1, 1_000_000),
+      threads: intListFlag(flags, "threads", defaultThreadList(), 1, MAX_THREADS),
       sweepCalls: intFlag(flags, "sweep", 10_000, 0, 1_000_000),
       concurrencies,
       load,
@@ -325,8 +350,10 @@ async function bench(flags: ParsedArgs["flags"]): Promise<number> {
   const ok =
     (report.stress?.run.conservation.ok ?? true) &&
     (report.trials ? report.trials.conservationOk && report.trials.deterministic : true) &&
+    (report.scaling ? report.scaling.deterministic && report.scaling.points.every((p) => p.conservationOk) : true) &&
     (report.sweep?.deterministic ?? true) &&
-    (report.load?.ok ?? true);
+    (report.load?.ok ?? true) &&
+    (report.loadThreads?.ok ?? true);
   return ok ? 0 : 1;
 }
 
