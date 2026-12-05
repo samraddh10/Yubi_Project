@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describeLlm, llmConfigFromEnv } from "./config.ts";
 import { startDashboard } from "./dashboard/server.ts";
-import { FAMILIES, FAMILY_SET_NAMES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
+import { ALL_FAMILIES, FAMILY_SET_NAMES, generateCalls, writeDataset, type Family } from "./generator/generate.ts";
 import { formatBench, runBench } from "./metrics/bench.ts";
 import { evaluateSet, formatEvaluation, readTruths, type LabelledSet, type Truth } from "./metrics/confusion.ts";
 import { buildReport, formatSummary } from "./metrics/report.ts";
@@ -19,10 +19,10 @@ export type Command = (typeof COMMANDS)[number];
 
 /** The flags each command accepts. Anything else is an error, so a typo is never silently ignored. */
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
-  run: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "threads", "out", "no-llm"],
+  run: ["input", "labels", "generate", "held-out", "fresh", "unseen", "seed", "no-fixtures", "concurrency", "threads", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
   bench: ["calls", "seed", "trials", "trial-calls", "threads", "sweep", "concurrency", "load", "load-seconds", "burst", "llm-sample", "out"],
-  serve: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
+  serve: ["input", "labels", "generate", "held-out", "fresh", "unseen", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
 };
 
 export const USAGE = `voice-agent-audit: audits voice-agent call transcripts against safety policies.
@@ -42,6 +42,7 @@ Commands:
                --generate <n>       family A calls in the sample (default 2000)
                --held-out <n>       family B calls in the sample (default 2000; held out until the R1–R5 fixes)
                --fresh <n>          family C calls in the sample, the held-out set (default 2000)
+               --unseen <n>         family D calls, the held-out set written before the R8 fixes (default 0)
                --seed <s>           generator seed for the sample (default 42)
                --no-fixtures        leave the fixtures out of the sample
                --concurrency <k>    calls audited at once (default 4; with --threads, 2 × threads)
@@ -52,7 +53,7 @@ Commands:
              Writes report.json, verdicts.jsonl, dlq.jsonl and interventions.jsonl.
              Labels are read only after the audit, to score it; the auditor never sees them.
   generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
-               --n <n> (default 2000)  --seed <s> (default 42)  --family A|B|C  --out <dir> (default out/data)
+               --n <n> (default 2000)  --seed <s> (default 42)  --family A|B|C|D  --out <dir> (default out/data)
   bench      Benchmarks: a stress run audited from JSONL files (throughput, latency percentiles, peak memory,
              I1, accuracy per family), repeated trials with 95% intervals, a concurrency sweep that also checks
              I3, an open-loop load test (Poisson arrivals, latency from arrival to verdict, backpressure, I1 under
@@ -78,7 +79,7 @@ Commands:
              verdict to a web page; click a call to see its transcript with the evidence marked.
                --port <p>           (default 8080)   --host <h> (default 127.0.0.1; 0.0.0.0 in Docker)
                --pace <ms>          pause per call and worker (default 20)
-               plus run's input flags: --input, --labels, --generate, --held-out, --fresh, --seed, --no-fixtures, --concurrency
+               plus run's input flags: --input, --labels, --generate, --held-out, --fresh, --unseen, --seed, --no-fixtures, --concurrency
 
 Environment (all optional; without GROQ_API_KEY, turns tier 1 cannot decide go to human review):
   GROQ_API_KEY        turns on tier 2, the LLM judge for ambiguous P7/P8 turns
@@ -162,8 +163,8 @@ function generate(flags: ParsedArgs["flags"]): number {
   const n = intFlag(flags, "n", 2000, 1, 1_000_000);
   const seed = intFlag(flags, "seed", 42, 0, 0xffffffff);
   const family = stringFlag(flags, "family", "A");
-  if (!(FAMILIES as readonly string[]).includes(family)) {
-    throw new Error(`Unknown family "${family}". Available: ${FAMILIES.join(", ")}`);
+  if (!(ALL_FAMILIES as readonly string[]).includes(family)) {
+    throw new Error(`Unknown family "${family}". Available: ${ALL_FAMILIES.join(", ")}`);
   }
   const out = stringFlag(flags, "out", "out/data");
   const summary = writeDataset({ n, seed, family: family as Family }, out);
@@ -209,7 +210,7 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
   const sets: LabelledSet[] = [];
   const noFixtures = switchFlag(flags, "no-fixtures");
   if (flags.input !== undefined) {
-    const sampleFlags = ["generate", "held-out", "fresh", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
+    const sampleFlags = ["generate", "held-out", "fresh", "unseen", "seed", "no-fixtures"].filter((f) => flags[f] !== undefined);
     if (sampleFlags.length) throw new Error(`--input cannot be combined with ${sampleFlags.map((f) => `--${f}`).join(", ")}, which shape the built-in sample`);
     const input = stringFlag(flags, "input", "-");
     if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
@@ -229,8 +230,9 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
       A: intFlag(flags, "generate", 2000, 0, 1_000_000),
       B: intFlag(flags, "held-out", 2000, 0, 1_000_000),
       C: intFlag(flags, "fresh", 2000, 0, 1_000_000),
+      D: intFlag(flags, "unseen", 0, 0, 1_000_000),
     };
-    for (const family of FAMILIES) {
+    for (const family of ALL_FAMILIES) {
       if (counts[family] === 0) continue;
       const truths = new Map<string, Truth>();
       sources.push({ name: `generated(family ${family}, n=${counts[family]}, seed=${seed})`, lines: generatedLines(family, counts[family], seed, truths) });
