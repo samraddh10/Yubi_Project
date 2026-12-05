@@ -75,10 +75,10 @@ Commands:
                --llm-sample <n>     judge about n ambiguous family B turns with the real tier-2 model (default 0;
                                     needs GROQ_API_KEY and spends real quota)
                --out <dir>          output folder (default out/bench): bench.json and the generated data
-  serve      Live dashboard: audits the same input as run (tier 2 off) at a watchable pace and streams each
-             verdict to a web page; click a call to see its transcript with the evidence marked.
+  serve      Live dashboard: audits the same input as run (tier 2 off) and streams each verdict to a web page;
+             click a call to see its transcript with the evidence marked.
                --port <p>           (default 8080)   --host <h> (default 127.0.0.1; 0.0.0.0 in Docker)
-               --pace <ms>          pause per call and worker (default 20)
+               --pace <ms>          pause per call and worker, to watch the audit call by call (default 0: full speed)
                plus run's input flags: --input, --labels, --generate, --held-out, --fresh, --unseen, --seed, --no-fixtures, --concurrency
 
 Environment (all optional; without GROQ_API_KEY, turns tier 1 cannot decide go to human review):
@@ -368,7 +368,7 @@ async function serve(flags: ParsedArgs["flags"]): Promise<number> {
     sets,
     port: intFlag(flags, "port", 8080, 0, 65_535),
     host: stringFlag(flags, "host", "127.0.0.1"),
-    paceMs: intFlag(flags, "pace", 20, 0, 10_000),
+    paceMs: intFlag(flags, "pace", 0, 0, 10_000),
     concurrency: intFlag(flags, "concurrency", 4, 1, 256),
   });
   console.log(`Dashboard: ${dash.url}  (Ctrl+C to stop)`);
