@@ -44,7 +44,7 @@ describe("bench", () => {
       expect(r.stress!.evaluation.map((e) => [e.name, e.calls])).toEqual([
         ["family A (development)", 100],
         ["family B (development since R1)", 100],
-        ["family C (held-out)", 100],
+        ["family C (development since R8)", 100],
       ]);
       expect(r.sweep!.points.map((p) => p.concurrency)).toEqual([1, 3]);
       expect(r.sweep!.deterministic).toBe(true);
