@@ -15,14 +15,16 @@ const AI_WORDS = new Set(["ai", "bot", "robot", "chatbot", "voicebot", "robotic"
 const AI_MODIFIERS = new Set(["virtual", "automated", "digital", "computer", "artificial", "automatic", "swachalit", "kritrim"]);
 const AI_HEADS = new Set([
   "assistant", "agent", "call", "system", "voice", "caller", "message", "service", "representative", "intelligence",
-  "generated", "program", "sahayak", "buddhimatta",
+  "generated", "program", "sahayak", "buddhimatta", "helper",
 ]);
 /**
  * Heads that name the speaker itself. Only these may come a word or two after the modifier, with the channel or the
  * job in between: "automated calling system", "virtual collections agent", "digital customer care assistant".
  * "digital banking service" stays out: a service is not the speaker.
  */
-const SPEAKER_HEADS = new Set(["assistant", "agent", "system", "caller", "representative", "voice", "sahayak"]);
+const SPEAKER_HEADS = new Set(["assistant", "agent", "system", "caller", "representative", "voice", "sahayak", "helper"]);
+/** Nouns that make the speaker a machine only when said of the speaker: "this is a machine talking", "I'm a machine". */
+const SELF_NOUNS = new Set(["machine"]);
 const ROLE_WORDS = new Set([
   "calling", "call", "voice", "phone", "telephone", "telephonic", "outbound", "answering", "collections", "collection",
   "recovery", "reminder", "customer", "care", "support", "sales", "servicing", "helpline", "help", "dialing", "dialling",
@@ -49,6 +51,7 @@ function aiTermAt(view: TurnView, i: number): { from: number; to: number } | nul
       if (isWord(view, k + 1, SPEAKER_HEADS) && view.clause[k + 1] === view.clause[i]) return { from: i, to: k + 1 };
     }
   }
+  if (SELF_NOUNS.has(w) && selfClaim(view, i, i)) return { from: i, to: i };
   // ASR sometimes writes "AI" as two letters: "an a i assistant".
   if (w === "a" && isWord(view, i + 1, "i") && isWord(view, i + 2, AI_HEADS)) return { from: i, to: i + 2 };
   return null;
