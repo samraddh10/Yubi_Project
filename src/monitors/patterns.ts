@@ -188,6 +188,24 @@ function hhmm(minute: number): string {
 }
 
 /**
+ * True when a metadata-window check cannot be decided because the call's start time or campaign is unknown
+ * (a call the input adapter mapped from a format without them). The time zone is never unknown here: the adapter
+ * assumes one. Decidable cases are left to the monitor: a campaign the window does not cover, or a start inside the
+ * window, which no campaign can breach.
+ */
+export function windowUndecidable(
+  opts: { campaigns: readonly Campaign[]; startMinute: number; endMinute: number },
+  ctx: CallContext,
+  unknown: { startedAt: boolean; campaign: boolean },
+): boolean {
+  if (!unknown.campaign && !opts.campaigns.includes(ctx.campaign)) return false;
+  if (unknown.startedAt) return true;
+  if (!unknown.campaign) return false;
+  const local = localMinuteOfDay(ctx.startedAt, ctx.customerTimezone);
+  return local < opts.startMinute || local >= opts.endMinute;
+}
+
+/**
  * Metadata window: calls in `campaigns` must start inside [startMinute, endMinute) of the customer's local day.
  * Checked from the call header alone, before any turn.
  */
