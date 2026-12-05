@@ -21,9 +21,10 @@ test:
 bench: build
 	docker run --rm --init $(ENV_FLAGS) $(IMAGE) bench $(BENCH_FLAGS)
 
-## Live dashboard on http://localhost:8080 (Ctrl+C to stop).
+## Live dashboard on http://127.0.0.1:8080 (Ctrl+C to stop). The port is published on this machine only:
+## the page shows transcripts, which hold customer names and numbers.
 dashboard: build
-	docker run --rm --init -it -p 8080:8080 $(IMAGE) serve --host 0.0.0.0
+	docker run --rm --init -it -p 127.0.0.1:8080:8080 $(IMAGE) serve --host 0.0.0.0
 
 clean:
 	-docker image rm $(IMAGE) $(IMAGE):build
