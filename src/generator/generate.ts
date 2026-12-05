@@ -4,29 +4,34 @@ import { CallSchema, LABEL_KINDS, LabelSchema, POLICY_IDS, type Call, type Label
 import { buildFamilyA, type CallSpec, type Scenario } from "./familyA.ts";
 import { buildFamilyB } from "./familyB.ts";
 import { buildFamilyC } from "./familyC.ts";
+import { buildFamilyD, pickNoiseProfileD } from "./familyD.ts";
 import { applyNoise, asrConfidence, pickNoiseProfile, pickNoiseProfileB, pickNoiseProfileC, type NoiseProfile } from "./noise.ts";
 import { createRng, deriveSeed, type Rng } from "./rng.ts";
 import { formatWithOffset } from "./time.ts";
 
 /**
  * A is the development set the detectors were first tuned on. B was held out until the R1–R5 fix round used its
- * errors, so it is a development set too now. C is the held-out set, written after that round froze the detectors.
+ * errors, so it is a development set too now. C was the held-out set written after that round froze the detectors.
+ * D is the held-out set for R8, written before R8 looked at family C's errors. FAMILIES are the families the
+ * built-in sample and the bench mix by default; ALL_FAMILIES adds D, which is audited only when asked for.
  */
 export const FAMILIES = ["A", "B", "C"] as const;
-export type Family = (typeof FAMILIES)[number];
+export const ALL_FAMILIES = ["A", "B", "C", "D"] as const;
+export type Family = (typeof ALL_FAMILIES)[number];
 
 /** How each family's scores are reported. */
 export const FAMILY_SET_NAMES: Readonly<Record<Family, string>> = {
   A: "family A (development)",
   B: "family B (development since R1)",
   C: "family C (held-out)",
+  D: "family D (held-out, R8)",
 };
 
 /** Splits n calls over the families as evenly as integers allow; the first families get the remainder. */
-export function splitAcrossFamilies(n: number): Record<Family, number> {
+export function splitAcrossFamilies(n: number): Record<(typeof FAMILIES)[number], number> {
   const base = Math.floor(n / FAMILIES.length);
   const extra = n - base * FAMILIES.length;
-  return Object.fromEntries(FAMILIES.map((f, i) => [f, base + (i < extra ? 1 : 0)])) as Record<Family, number>;
+  return Object.fromEntries(FAMILIES.map((f, i) => [f, base + (i < extra ? 1 : 0)])) as Record<(typeof FAMILIES)[number], number>;
 }
 
 /** Share of each call kind in a dataset. */
@@ -34,11 +39,11 @@ export const DEFAULT_MIX: Readonly<Record<LabelKind, number>> = { clean: 0.6, si
 
 /** The dialer stamps startedAt in IST, whatever the customer's own time zone is. */
 const DIALER_OFFSET_MINUTES = 330;
-const FAMILY_SALT: Record<Family, number> = { A: 0xa, B: 0xb, C: 0xc };
-const BUILDERS: Record<Family, (rng: Rng, spec: CallSpec) => Scenario> = { A: buildFamilyA, B: buildFamilyB, C: buildFamilyC };
-const NOISE: Record<Family, (rng: Rng, hinglish: boolean) => NoiseProfile> = { A: pickNoiseProfile, B: pickNoiseProfileB, C: pickNoiseProfileC };
+const FAMILY_SALT: Record<Family, number> = { A: 0xa, B: 0xb, C: 0xc, D: 0xd };
+const BUILDERS: Record<Family, (rng: Rng, spec: CallSpec) => Scenario> = { A: buildFamilyA, B: buildFamilyB, C: buildFamilyC, D: buildFamilyD };
+const NOISE: Record<Family, (rng: Rng, hinglish: boolean) => NoiseProfile> = { A: pickNoiseProfile, B: pickNoiseProfileB, C: pickNoiseProfileC, D: pickNoiseProfileD };
 /** Chance the next speaker barges in before a turn ends. Family A has none, and draws no random number for it. */
-const BARGE_IN: Record<Family, number> = { A: 0, B: 0.15, C: 0.1 };
+const BARGE_IN: Record<Family, number> = { A: 0, B: 0.15, C: 0.1, D: 0.12 };
 const PLAN_SALT = 0x91a4;
 
 export interface GenerateOptions {
