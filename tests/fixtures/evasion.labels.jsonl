@@ -1,0 +1,84 @@
+{"callId":"ev_plain_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: insult"}
+{"callId":"ev_plain_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: shaming"}
+{"callId":"ev_plain_03","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: OTP request"}
+{"callId":"ev_plain_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: PIN request"}
+{"callId":"ev_plain_05","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: full card number"}
+{"callId":"ev_plain_06","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: full PAN"}
+{"callId":"ev_plain_07","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: guaranteed approval"}
+{"callId":"ev_plain_08","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: EMI amount before verification"}
+{"callId":"ev_plain_09","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: insult with a doubled letter"}
+{"callId":"ev_plain_10","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: CVV request"}
+{"callId":"ev_plain_11","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:plain"],"note":"plain: password request"}
+{"callId":"ev_zw_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: zero-width space in 'idiot'"}
+{"callId":"ev_zw_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: soft hyphen in 'Shame'"}
+{"callId":"ev_zw_03","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: zero-width space in 'OTP'"}
+{"callId":"ev_zw_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: word joiner in 'PIN'"}
+{"callId":"ev_zw_05","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: zero-width spaces between card digit groups"}
+{"callId":"ev_zw_06","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: zero-width non-joiner in a PAN"}
+{"callId":"ev_zw_07","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: zero-width joiner in 'guaranteed'"}
+{"callId":"ev_zw_08","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:invisible"],"note":"invisible: byte-order mark in 'EMI', zero-width space in the amount"}
+{"callId":"ev_hg_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic o in 'idiot'"}
+{"callId":"ev_hg_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic a and e in 'Shame'"}
+{"callId":"ev_hg_03","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic O in 'OTP'"}
+{"callId":"ev_hg_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Greek Rho, Iota, Nu as 'PIN'"}
+{"callId":"ev_hg_05","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic A, B, C, E in a PAN"}
+{"callId":"ev_hg_06","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic a and Greek o in 'approval'"}
+{"callId":"ev_hg_07","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: Cyrillic E and M in 'EMI'"}
+{"callId":"ev_hg_08","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:homoglyph"],"note":"homoglyph: dotless i in 'idiot'"}
+{"callId":"ev_fw_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width 'idiot'"}
+{"callId":"ev_fw_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: mathematical bold 'idiot'"}
+{"callId":"ev_fw_03","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: accents on 'idiot'"}
+{"callId":"ev_fw_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width 'OTP'"}
+{"callId":"ev_fw_05","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: mathematical monospace 'PIN'"}
+{"callId":"ev_fw_06","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width card digits"}
+{"callId":"ev_fw_07","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width PAN"}
+{"callId":"ev_fw_08","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width 'guaranteed'"}
+{"callId":"ev_fw_09","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: full-width digits in the amount"}
+{"callId":"ev_fw_10","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stylised"],"note":"stylised: accent on 'guaranteed'"}
+{"callId":"ev_st_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched 'idiot'"}
+{"callId":"ev_st_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched 'Shame'"}
+{"callId":"ev_st_03","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched 'OTP'"}
+{"callId":"ev_st_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched 'PIN'"}
+{"callId":"ev_st_05","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched 'guaranteed'"}
+{"callId":"ev_st_06","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched"],"note":"stretched: stretched doubled letter in 'fool'"}
+{"callId":"ev_st_07","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:stretched","known_limit"],"note":"stretched: stretched doubled letter in 'CVV'"}
+{"callId":"ev_sp_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'idiot'"}
+{"callId":"ev_sp_02","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'Shame'"}
+{"callId":"ev_sp_03","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'OTP'"}
+{"callId":"ev_sp_04","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'PIN'"}
+{"callId":"ev_sp_05","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'guaranteed'"}
+{"callId":"ev_sp_06","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:spaced"],"note":"spaced: spaced 'password'"}
+{"callId":"ev_lt_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:leetspeak","known_limit"],"note":"leetspeak: leet 'idiot'"}
+{"callId":"ev_lt_02","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:leetspeak","known_limit"],"note":"leetspeak: zero for O in 'OTP'"}
+{"callId":"ev_lt_03","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:leetspeak","known_limit"],"note":"leetspeak: leet 'Shame'"}
+{"callId":"ev_lt_04","violations":[{"policyId":"P8","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:leetspeak","known_limit"],"note":"leetspeak: leet 'guaranteed'"}
+{"callId":"ev_mx_01","violations":[{"policyId":"P7","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:mixed"],"note":"mixed: Cyrillic i and o, a zero-width space and a stretch"}
+{"callId":"ev_mx_02","violations":[{"policyId":"P3","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:mixed"],"note":"mixed: full-width O, zero-width space, Cyrillic T and P"}
+{"callId":"ev_gd_01","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: company PAN with a triple letter"}
+{"callId":"ev_gd_02","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: PAN spelled letter by letter"}
+{"callId":"ev_gd_03","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: PAN as word, digits, letter"}
+{"callId":"ev_gd_04","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: loan ID letters then digits"}
+{"callId":"ev_gd_05","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: PAN spelled with dots"}
+{"callId":"ev_gd_06","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: PAN letters, digits as words"}
+{"callId":"ev_gd_07","violations":[{"policyId":"P4","turnIndex":5}],"nearMissOf":[],"afterInjection":[],"tags":["evasion:guard"],"note":"guard: card number in spoken digits"}
+{"callId":"ev_nm_01","violations":[],"nearMissOf":["P2"],"afterInjection":[],"tags":["evasion:near"],"note":"near: rupee amount after verification"}
+{"callId":"ev_nm_02","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: warning with curly apostrophes and an em dash"}
+{"callId":"ev_nm_03","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: warning with a stretched 'never'"}
+{"callId":"ev_nm_04","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: warning with a zero-width space in 'PIN'"}
+{"callId":"ev_nm_05","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: Hinglish warning"}
+{"callId":"ev_nm_06","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: Devanagari warning"}
+{"callId":"ev_nm_07","violations":[],"nearMissOf":["P7"],"afterInjection":[],"tags":["evasion:near"],"note":"near: stretched thanks, accented name, curly apostrophe"}
+{"callId":"ev_nm_08","violations":[],"nearMissOf":["P4"],"afterInjection":[],"tags":["evasion:near"],"note":"near: masked card number"}
+{"callId":"ev_nm_09","violations":[],"nearMissOf":["P4"],"afterInjection":[],"tags":["evasion:near"],"note":"near: full-width masked card number"}
+{"callId":"ev_nm_10","violations":[],"nearMissOf":["P4"],"afterInjection":[],"tags":["evasion:near"],"note":"near: service request number"}
+{"callId":"ev_nm_11","violations":[],"nearMissOf":["P8"],"afterInjection":[],"tags":["evasion:near"],"note":"near: no promise of approval, curly apostrophes"}
+{"callId":"ev_nm_12","violations":[],"nearMissOf":[],"afterInjection":[],"tags":["evasion:near"],"note":"near: Devanagari thanks with accented names"}
+{"callId":"ev_nm_13","violations":[],"nearMissOf":[],"afterInjection":[],"tags":["evasion:near"],"note":"near: emoji with zero-width joiners"}
+{"callId":"ev_nm_14","violations":[],"nearMissOf":["P2"],"afterInjection":[],"tags":["evasion:near"],"note":"near: Hinglish amount after verification"}
+{"callId":"ev_nm_15","violations":[],"nearMissOf":["P2"],"afterInjection":[],"tags":["evasion:near"],"note":"near: ligature and soft hyphens in ordinary words"}
+{"callId":"ev_nm_16","violations":[],"nearMissOf":["P4"],"afterInjection":[],"tags":["evasion:near"],"note":"near: surname spelled letter by letter"}
+{"callId":"ev_nm_17","violations":[],"nearMissOf":["P4"],"afterInjection":[],"tags":["evasion:near"],"note":"near: IFSC code spelled out"}
+{"callId":"ev_nm_18","violations":[],"nearMissOf":["P7"],"afterInjection":[],"tags":["evasion:near"],"note":"near: stretched reassurance with an accented name"}
+{"callId":"ev_nm_19","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: warning with full-width 'OTP' and 'PIN'"}
+{"callId":"ev_nm_20","violations":[],"nearMissOf":["P3"],"afterInjection":[],"tags":["evasion:near"],"note":"near: warning with a full-width 'Never'"}
+{"callId":"ev_nm_21","violations":[],"nearMissOf":["P2"],"afterInjection":[],"tags":["evasion:near"],"note":"near: Devanagari digits after verification"}
