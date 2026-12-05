@@ -11,9 +11,9 @@ import { formatWithOffset } from "./time.ts";
 
 /**
  * A is the development set the detectors were first tuned on. B was held out until the R1–R5 fix round used its
- * errors, so it is a development set too now. C was the held-out set written after that round froze the detectors.
- * D is the held-out set for R8, written before R8 looked at family C's errors. FAMILIES are the families the
- * built-in sample and the bench mix by default; ALL_FAMILIES adds D, which is audited only when asked for.
+ * errors; C was held out until the R8 round used its errors; both are development sets now. D is the held-out set,
+ * written before R8 looked at family C's errors. The bench mixes FAMILIES (A, B, C); the built-in sample audits
+ * ALL_FAMILIES, so `make run` scores the held-out set on its own.
  */
 export const FAMILIES = ["A", "B", "C"] as const;
 export const ALL_FAMILIES = ["A", "B", "C", "D"] as const;
@@ -23,8 +23,8 @@ export type Family = (typeof ALL_FAMILIES)[number];
 export const FAMILY_SET_NAMES: Readonly<Record<Family, string>> = {
   A: "family A (development)",
   B: "family B (development since R1)",
-  C: "family C (held-out)",
-  D: "family D (held-out, R8)",
+  C: "family C (development since R8)",
+  D: "family D (held-out)",
 };
 
 /** Splits n calls over the families as evenly as integers allow; the first families get the remainder. */
