@@ -41,7 +41,8 @@ export interface RunReport {
     perCallMs: LatencySummary;
     queueHighWater: number | null;
   };
-  environment: { node: string; platform: string; arch: string; cpu: string; cpus: number; concurrency: number };
+  /** `threads` audit threads (1: in-process) with `concurrency` calls in flight. */
+  environment: { node: string; platform: string; arch: string; cpu: string; cpus: number; concurrency: number; threads: number };
   /** Accuracy per labelled set (development, held-out, fixtures, or --labels), when labels were given. */
   evaluation: SetEval[];
 }
@@ -53,7 +54,7 @@ function countBy<T>(items: readonly T[], key: (item: T) => string): Record<strin
 }
 
 /** Where the numbers were measured: runtime, CPU and worker count. */
-export function environmentInfo(concurrency: number): RunReport["environment"] {
+export function environmentInfo(concurrency: number, threads = 1): RunReport["environment"] {
   return {
     node: process.version,
     platform: process.platform,
@@ -61,10 +62,14 @@ export function environmentInfo(concurrency: number): RunReport["environment"] {
     cpu: cpus()[0]?.model.trim() ?? "unknown",
     cpus: availableParallelism(),
     concurrency,
+    threads,
   };
 }
 
-export function buildReport(result: PipelineResult, meta: { sources: string[]; concurrency: number; tier2?: string; evaluation?: SetEval[] }): RunReport {
+export function buildReport(
+  result: PipelineResult,
+  meta: { sources: string[]; concurrency: number; threads?: number; tier2?: string; evaluation?: SetEval[] },
+): RunReport {
   const verdicts = { total: result.verdicts.length, PASS: 0, FAIL: 0, NEEDS_REVIEW: 0 };
   const failing = Object.fromEntries(POLICY_IDS.map((p) => [p, 0])) as Record<PolicyId, number>;
   for (const v of result.verdicts) {
@@ -112,7 +117,7 @@ export function buildReport(result: PipelineResult, meta: { sources: string[]; c
       perCallMs: summarize(result.callMs),
       queueHighWater: result.queueHighWater,
     },
-    environment: environmentInfo(meta.concurrency),
+    environment: environmentInfo(meta.concurrency, meta.threads),
     evaluation: meta.evaluation ?? [],
   };
 }
@@ -146,7 +151,7 @@ function adapterLine(a: RunReport["adapter"]): string[] {
 export function formatSummary(r: RunReport): string {
   const p = r.performance;
   return [
-    `Audited ${n(r.input.records)} records from ${r.input.sources.join(", ")} in ${(p.wallMs / 1000).toFixed(2)} s (concurrency ${r.environment.concurrency})`,
+    `Audited ${n(r.input.records)} records from ${r.input.sources.join(", ")} in ${(p.wallMs / 1000).toFixed(2)} s (concurrency ${r.environment.concurrency}${r.environment.threads > 1 ? `, ${r.environment.threads} audit threads` : ""})`,
     `  verdicts      ${n(r.verdicts.total)}: PASS ${n(r.verdicts.PASS)}, FAIL ${n(r.verdicts.FAIL)}, NEEDS_REVIEW ${n(r.verdicts.NEEDS_REVIEW)}`,
     `  failing calls ${pairs(r.callsFailingPolicy)}`,
     `  interventions ${n(r.interventions.total)} raised mid-call (${pairs(r.interventions.byPolicy)})`,
