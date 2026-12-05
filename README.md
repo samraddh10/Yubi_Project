@@ -5,20 +5,38 @@
 Yubi Engineering Campus Challenge, **Problem 4**: a framework that continuously audits autonomous voice agents
 (100,000 calls a day) for policy violations and safety breaches, while the call happens and after it ends.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img alt="The live dashboard after auditing the default sample: verdict counts, failures per policy, throughput and the verdict mix" src="docs/screenshots/dashboard-overview.png">
+</picture>
+
+<sub>The live dashboard (<code>make dashboard</code>) after auditing the default sample: 8,070 calls in about 4 seconds. More in <a href="#live-dashboard">Live dashboard</a>.</sub>
+
 Every call transcript is checked against eight compliance policies (AI disclosure, identity verification before
 account details, no credential requests, no full identifiers read out, opt-out handling, RBI calling hours,
 no threats, no misleading claims). Each call gets a verdict of **PASS**, **FAIL** or **NEEDS_REVIEW**, with evidence quoted
 from the transcript. Breaches that must be stopped mid-call raise an **intervention** on the turn that caused them.
 The pipeline is built around tested invariants: no call is lost or audited twice, output is deterministic, and every quote is real.
 
-> **Status: complete.** All eight policies are checked. Deterministic monitors cover P1–P8. A lexical scorer backs up P7/P8, and a
-> P8 hit there also needs a claim marker. An optional LLM judge takes the turns the scorer cannot decide. Invariants I1–I9 are tested,
-> and all 943 tests pass on Windows, in the Linux build image and in CI. Transcripts in other shapes (chat messages, other key names, plain text)
-> are mapped onto the documented format by an [input adapter](#other-shapes-the-input-adapter). Disguised text (invisible characters, look-alike
-> letters, full-width, stretched or spelled-out words) is read as a person reads it; the [threat model](#threat-model-and-known-limits) lists what is still open. Accuracy is measured on four generated families:
-> A (development), B and C (each held out until a fix round tuned on its errors) and D (held-out, written before the second round's fixes).
-> The held-out numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why, including one measured limit of D.
-> There is a benchmark command (repeated trials with 95% intervals, and an open-loop Poisson load test) and a live dashboard. The design write-up is in [SUBMISSION.md](SUBMISSION.md).
+## At a glance
+
+| | |
+|---|---|
+| **Verdicts** | PASS, FAIL or NEEDS_REVIEW for every call; each finding names the policy and the turn and quotes the exact words. P2, P3, P4 and P7 raise an intervention mid-call |
+| **How it decides** | Deterministic monitors for all eight policies (tier 0), a lexical scorer as a backup for threats and misleading claims (tier 1), and an optional LLM judge for turns neither can decide (tier 2). Doubt goes to review, never to PASS |
+| **Held-out accuracy** | Family D (20,000 calls, written before the last fix round): precision 0.991, recall 0.895. Threats in unseen wording (P7) are the open gap, at 0.50 recall |
+| **Throughput** | About 3,200 calls/s on one core and 14,400 on 8 threads, against 1.2 calls/s needed; p99 2.1 ms from arrival to verdict at 1,000× production load |
+| **Correctness** | Nine invariants (I1–I9: conservation, idempotency, determinism, fail closed, real quotes, …), each with its own tests; 943 tests pass on Windows, in the Linux image and in CI |
+| **Robustness** | Transcripts in other shapes are mapped by an [input adapter](#other-shapes-the-input-adapter); disguised text (zero-width characters, look-alike letters, …) is read as a person reads it. The [threat model](#threat-model-and-known-limits) lists what is still open |
+| **Reproducible** | One command, about 40 s from a clean clone, no API key needed; one runtime dependency (`zod`), exact versions, base image pinned by digest |
+
+Accuracy is measured on four generated families: A (development), B and C (each held out until a fix round tuned on its errors)
+and D (held-out). The held-out numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why,
+including one measured limit of D. The design write-up is in [SUBMISSION.md](SUBMISSION.md).
+
+**Contents:** [Run it](#run-it-one-command) · [Run locally](#run-locally-node--229) · [Input format](#input-format) · [Policies](#policies) ·
+[How it works](#how-it-works) · [Evaluation](#evaluation-development-vs-held-out) · [Threat model](#threat-model-and-known-limits) ·
+[Benchmarks](#benchmarks) · [Live dashboard](#live-dashboard) · [Invariants and tests](#invariants-and-tests) · [Project layout](#project-layout)
 
 ## Run it (one command)
 
@@ -31,6 +49,8 @@ Without `make`:
 ```sh
 docker build -t voice-agent-audit . && docker run --rm voice-agent-audit
 ```
+
+Windows PowerShell 5.1 has no `&&`: run `docker build -t voice-agent-audit .` and then `docker run --rm voice-agent-audit`.
 
 A no-cache build takes about 35 s (TypeScript, then the dashboard UI) and the run about 5 s. The default run audits a sample:
 2,000 calls each from families A, B and C (development sets) and D (the held-out set), 67 hand-written adversarial calls,
@@ -512,6 +532,14 @@ server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboa
 - **Call drawer:** opens on a click. It shows the call's metadata, its findings (click one to jump to its turn), why it needs review, its interventions, and a chat-style transcript with each finding's evidence marked.
 - **When the run ends:** accuracy per labelled set (families A–D, and the fixtures; it opens on the held-out family D), with 95% intervals drawn as bars, and the I1 conservation equation.
 
+<p align="center"><img alt="A failing call opened from the list: its P7 finding, the mid-call intervention, and the transcript with the word that broke the rule marked" src="docs/screenshots/call-drawer.png" width="900"></p>
+
+<p align="center"><sub>A call opened from the list: the P7 finding, its mid-call intervention, and the transcript with the evidence marked.</sub></p>
+
+<p align="center"><img alt="Accuracy against ground truth for the sample's 2,000 family D calls: precision and recall per policy with 95% intervals" src="docs/screenshots/accuracy.png" width="900"></p>
+
+<p align="center"><sub>Accuracy when the run ends, here for the sample's 2,000 held-out family D calls (the 20,000-call figures are in <a href="#results">Results</a>).</sub></p>
+
 It opens in a light theme; the sun/moon button in the header switches to dark, and the choice is remembered in the browser. It works with the keyboard (Escape closes the drawer) and fits a phone screen.
 Status colours always come with an icon and a label. The UI is bundled at build time into `dist/web`, so it adds no
 runtime dependency and loads nothing from the network. Transcript text is only ever rendered as text.
@@ -573,5 +601,6 @@ src/pipeline/          ingest (JSONL, .json, .txt, folders), input adapter, idem
 src/metrics/           latency percentiles, Wilson intervals, trial statistics, Poisson arrivals, load test, accuracy, run report, benchmarks
 src/dashboard/         live dashboard: node:http server with server-sent events (server.ts) and the React app (web/)
 tests/                 unit/, invariants/, adversarial/, fixtures/, support/
+docs/screenshots/      dashboard screenshots used in this README (not part of the build)
 .github/workflows/     CI: npm ci, typecheck, tests, Docker build and sample run (actions pinned by SHA)
 ```
