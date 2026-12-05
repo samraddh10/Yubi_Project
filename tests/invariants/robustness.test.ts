@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { auditCall, runPipeline } from "../../src/pipeline/auditor.ts";
 import { evidenceProblem } from "../../src/tiers/evidence.ts";
 import { CAMPAIGNS, VerdictSchema, type Call, type Turn } from "../../src/types.ts";
-import { adversarialCalls, countRecords, fixtureLines, source } from "../support/data.ts";
+import { adversarialCalls, countRecords, fixtureLines, foreignLines, source } from "../support/data.ts";
 
 /**
  * I8 Robustness: no input crashes a run. Arbitrary text, arbitrary JSON, and valid calls mutated at random
@@ -11,9 +11,9 @@ import { adversarialCalls, countRecords, fixtureLines, source } from "../support
  * Valid calls with any Unicode in them are audited without error.
  */
 
-const KNOWN_REASONS = new Set(["line_too_long", "invalid_json", "schema", "conflict", "audit_error"]);
+const KNOWN_REASONS = new Set(["line_too_long", "file_too_large", "invalid_json", "schema", "conflict", "audit_error"]);
 
-async function expectSurvives(lines: string[]): Promise<void> {
+async function expectSurvives(lines: string[]): Promise<Awaited<ReturnType<typeof runPipeline>>> {
   const sources = [source("fuzz", lines)];
   const r = await runPipeline(sources, { concurrency: 3 });
   expect(r.conservation.ok).toBe(true);
@@ -22,8 +22,10 @@ async function expectSurvives(lines: string[]): Promise<void> {
     expect(KNOWN_REASONS.has(d.reason)).toBe(true);
     expect(d.reason).not.toBe("audit_error");
     expect(d.detail.length).toBeGreaterThan(0);
+    expect(d.detail).not.toMatch(/^adapter: adapter error/);
   }
   for (const v of r.verdicts) VerdictSchema.parse(v);
+  return r;
 }
 
 const base = adversarialCalls();
@@ -85,6 +87,92 @@ describe("I8 robustness", () => {
   it("survives valid calls mutated at random: deleted fields, wrong types, cut-off lines (property)", async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(mutant, { minLength: 1, maxLength: 15 }), async (lines) => {
+        await expectSurvives(lines);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  // Records in other shapes, built from the keys and labels the input adapter knows plus junk, so the fuzzing
+  // reaches the adapter: renamed keys, unknown speakers, missing or wrong header values, text transcripts.
+  const anyKey = (...names: string[]) => fc.constantFrom(...names);
+  const junk = fc.oneof(fc.string({ maxLength: 30 }), fc.integer(), fc.constant(null), fc.boolean(), fc.jsonValue());
+  const foreignTurn = fc.record(
+    {
+      roleKey: anyKey("role", "speaker", "from", "sender", "Role", "participant"),
+      role: fc.oneof(fc.constantFrom("assistant", "user", "bot", "caller", "Agent (A)", "Customer 1", "tool", "system", "narrator", ""), junk),
+      textKey: anyKey("content", "text", "utterance", "message", "body"),
+      text: fc.oneof(fc.string({ unit: "binary", maxLength: 120 }), junk),
+      name: fc.oneof(fc.constantFrom("verify_identity", "verifyIdentity", "lookup"), junk),
+      result: fc.oneof(fc.constantFrom("success", "Verified", "failed", "pending"), junk),
+      start: fc.oneof(fc.integer({ min: -10, max: 100_000 }), junk),
+      end: fc.oneof(fc.integer({ min: -10, max: 100_000 }), junk),
+      i: fc.oneof(fc.nat(30), junk),
+    },
+    { requiredKeys: ["roleKey", "role", "textKey"] },
+  ).map((t) => {
+    const out: Record<string, unknown> = { [t.roleKey]: t.role };
+    if ("text" in t) out[t.textKey] = t.text;
+    if ("name" in t) out.name = t.name;
+    if ("result" in t) out.result = t.result;
+    if ("start" in t) out.start_ms = t.start;
+    if ("end" in t) out.end_ms = t.end;
+    if ("i" in t) out.i = t.i;
+    return out;
+  });
+  const textTranscript = fc
+    .array(fc.tuple(fc.constantFrom("Agent", "Customer", "Bot", "User", "System", "Note", "Call ID", "[00:01] Agent"), fc.string({ maxLength: 60 })), { maxLength: 8 })
+    .map((lines) => lines.map(([label, text]) => `${label}: ${text}`).join("\n"));
+  const foreignRecord = fc
+    .record(
+      {
+        idKey: anyKey("id", "call_id", "callId", "conversationId", "session_id"),
+        id: fc.oneof(fc.constantFrom("f1", "f2", "f3"), junk),
+        turnsKey: anyKey("messages", "utterances", "transcript", "turns", "dialogue"),
+        turns: fc.oneof(fc.array(foreignTurn, { maxLength: 8 }), textTranscript, junk),
+        startedAt: fc.oneof(fc.constantFrom("2026-11-19T21:00:00+05:30", "2026-11-19T10:00:00Z", 1794979800), junk),
+        timezone: fc.oneof(fc.constantFrom("Asia/Kolkata", "Asia/Dubai", "Mars/Base"), junk),
+        campaign: fc.oneof(fc.constantFrom("collections", "Sales", "lottery"), junk),
+        nest: fc.boolean(),
+      },
+      { requiredKeys: ["idKey", "turnsKey", "nest"] },
+    )
+    .map((r) => {
+      const header: Record<string, unknown> = {};
+      if ("id" in r) header[r.idKey] = r.id;
+      if ("startedAt" in r) header.started_at = r.startedAt;
+      if ("timezone" in r) header.timezone = r.timezone;
+      if ("campaign" in r) header.campaign = r.campaign;
+      const out: Record<string, unknown> = r.nest ? { metadata: header } : { ...header };
+      if ("turns" in r) out[r.turnsKey] = r.turns;
+      return out;
+    });
+
+  it("survives records in other shapes, and the adapter maps some and refuses others with a reason (property)", async () => {
+    let mapped = 0;
+    let refused = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.array(foreignRecord, { minLength: 1, maxLength: 12 }), async (records) => {
+        const r = await expectSurvives(records.map((x) => JSON.stringify(x)));
+        for (const v of r.verdicts) {
+          expect(v.input?.[0]).toMatch(/^format:(json|text)$/);
+          mapped++;
+        }
+        refused += r.dlq.filter((d) => d.detail.startsWith("adapter")).length;
+      }),
+      { numRuns: 300 },
+    );
+    expect(mapped).toBeGreaterThan(50);
+    expect(refused).toBeGreaterThan(50);
+  });
+
+  it("survives the foreign-format fixtures mutated at random (property)", async () => {
+    const foreign = foreignLines().map((l) => JSON.parse(l) as unknown);
+    const foreignMutant = fc
+      .record({ record: fc.constantFrom(...foreign), path: fc.array(fc.nat(), { minLength: 1, maxLength: 4 }), replacement: fc.oneof(fc.jsonValue(), fc.constant(null), fc.constant("")), del: fc.boolean() })
+      .map(({ record, path, replacement, del }) => JSON.stringify(mutate(record, path, replacement, del)));
+    await fc.assert(
+      fc.asyncProperty(fc.array(foreignMutant, { minLength: 1, maxLength: 10 }), async (lines) => {
         await expectSurvives(lines);
       }),
       { numRuns: 300 },
