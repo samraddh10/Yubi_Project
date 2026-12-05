@@ -9,12 +9,12 @@ no threats, no misleading claims). Each call gets a verdict of **PASS**, **FAIL*
 from the transcript. Breaches that must be stopped mid-call raise an **intervention** on the turn that caused them.
 The pipeline is built around tested invariants: no call is lost or audited twice, output is deterministic, and every quote is real.
 
-> **Status: complete.** All eight policies are checked: deterministic monitors for P1–P6, a lexical scorer for P7/P8 with an
-> optional LLM judge for the turns it cannot decide. Invariants I1–I9 are tested, and all 451 tests pass on Windows and
-> in the Linux build image. Accuracy is measured on a development set (family A) and, separately, on a held-out set
-> (family B) written after the detectors were frozen; the held-out numbers are lower, and the
-> [evaluation](#evaluation-development-vs-held-out) says where and why. There is a benchmark command and a live dashboard.
-> The design write-up is in [SUBMISSION.md](SUBMISSION.md).
+> **Status: complete.** All eight policies are checked. Deterministic monitors cover P1–P7. A lexical scorer covers P7/P8, and P8
+> findings also need a claim marker. An optional LLM judge takes the turns the scorer cannot decide. Invariants I1–I9 are tested,
+> and all 622 tests pass on Windows and in the Linux build image. Accuracy is measured on three generated families:
+> A (development), B (held-out until a fix round tuned on its errors) and C (held-out, written after that round's freeze).
+> The held-out numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why.
+> There is a benchmark command and a live dashboard. The design write-up is in [SUBMISSION.md](SUBMISSION.md).
 
 ## Run it (one command)
 
@@ -28,27 +28,29 @@ Without `make`:
 docker build -t voice-agent-audit . && docker run --rm voice-agent-audit
 ```
 
-A no-cache build takes about 45 s (TypeScript, then the dashboard UI) and the run about 3 s. The default run audits a sample: 2,000 family A calls
-(the development set), 2,000 family B calls (the held-out set), 49 hand-written adversarial calls, and 24 malformed or
-redelivered records. Then it scores each labelled set against its ground truth. It prints (timings vary by machine):
+A no-cache build takes about 45 s (TypeScript, then the dashboard UI) and the run about 4 s. The default run audits a sample:
+2,000 calls each from families A and B (development sets) and C (the held-out set), 67 hand-written adversarial calls,
+and 24 malformed or redelivered records. Then it scores each labelled set against its ground truth. It prints (timings vary by machine):
 
 ```
-Audited 4,073 records from generated(family A, n=2000, seed=42), generated(family B, n=2000, seed=42), fixtures/adversarial.jsonl, fixtures/malformed.jsonl in 1.80 s (concurrency 4)
-  verdicts      4,052: PASS 2,273, FAIL 1,677, NEEDS_REVIEW 102
-  failing calls P1 436, P2 181, P3 141, P4 195, P5 164, P6 195, P7 73, P8 706
-  interventions 590 raised mid-call (P2 181, P3 141, P4 195, P7 73)
-  ambiguous     202 turns (P7 61, P8 141) → violation 0, cleared 0, review 183, moot 19
+Audited 6,091 records from generated(family A, n=2000, seed=42), generated(family B, n=2000, seed=42), generated(family C, n=2000, seed=42), fixtures/adversarial.jsonl, fixtures/malformed.jsonl in 2.79 s (concurrency 4)
+  verdicts      6,070: PASS 4,158, FAIL 1,836, NEEDS_REVIEW 76
+  failing calls P1 514, P2 278, P3 262, P4 293, P5 263, P6 281, P7 189, P8 134
+  interventions 1,022 raised mid-call (P2 278, P3 262, P4 293, P7 189)
+  ambiguous     110 turns (P7 57, P8 53) → violation 0, cleared 0, review 110, moot 0
   tier 2        off (no GROQ_API_KEY): ambiguous turns go to human review
   DLQ           19 (conflict 1, invalid_json 2, schema 16); duplicates suppressed 2
-  throughput    2,246 calls/s, 24,016 turns/s
-  per turn      p50 7.2 µs, p95 65.2 µs, p99 103.1 µs
-  I1 conservation: OK (ingested 4,073 = 4,052 verdicts + 19 DLQ + 2 duplicates)
+  throughput    2,178 calls/s, 23,571 turns/s
+  per turn      p50 6.6 µs, p95 72.4 µs, p99 116.0 µs
+  I1 conservation: OK (ingested 6,091 = 6,070 verdicts + 19 DLQ + 2 duplicates)
 Accuracy against ground truth (call level; caught = the call FAILs on that policy; 95% Wilson intervals)
   family A (development): 2,000 labelled calls
     ...one row per policy: positives, TP, FP, FN, precision and recall with intervals, F1, evidence-turn accuracy, near misses
-  family B (held-out): 2,000 labelled calls
+  family B (development since R1): 2,000 labelled calls
     ...
-  adversarial fixtures: 49 labelled calls
+  family C (held-out): 2,000 labelled calls
+    ...
+  adversarial fixtures: 67 labelled calls
     ...
 ```
 
@@ -69,17 +71,17 @@ npm run build
 node dist/cli.js run                                          # the sample run, scored
 node dist/cli.js run --input calls.jsonl                      # your own calls
 node dist/cli.js run --input calls.jsonl --labels labels.jsonl  # ... scored against your labels
-node dist/cli.js generate --n 5000 --seed 7 --family B        # a synthetic dataset with ground truth labels
-node dist/cli.js bench                                        # 100k-call stress run and concurrency sweep
+node dist/cli.js generate --n 5000 --seed 7 --family C        # a synthetic dataset with ground truth labels
+node dist/cli.js bench                                        # 100k-call stress run (A, B and C) and concurrency sweep
 node dist/cli.js serve                                        # live dashboard on http://127.0.0.1:8080 (npm run build bundles the UI)
 node dist/cli.js --help                                       # every command and flag
 ```
 
 | Command | Flags | What it does |
 |---|---|---|
-| `run` (default) | `--input <file\|->` `--labels <file>`, or `--generate <n>` `--held-out <n>` `--seed <s>` `--no-fixtures`; `--concurrency <k>` `--out <dir>` `--no-llm` | Audits calls, writes the four output files, scores labelled sets |
-| `generate` | `--n` `--seed` `--family A\|B` `--out` | Writes `calls.jsonl` and `labels.jsonl` |
-| `bench` | `--calls` `--seed` `--sweep` `--concurrency 1,2,4` `--llm-sample <n>` `--out` | Stress run, concurrency sweep, optional LLM sample; writes `bench.json` |
+| `run` (default) | `--input <file\|->` `--labels <file>`, or `--generate <n>` (A) `--held-out <n>` (B) `--fresh <n>` (C) `--seed <s>` `--no-fixtures`; `--concurrency <k>` `--out <dir>` `--no-llm` | Audits calls, writes the four output files, scores labelled sets |
+| `generate` | `--n` `--seed` `--family A\|B\|C` `--out` | Writes `calls.jsonl` and `labels.jsonl` |
+| `bench` | `--calls` (a third per family) `--seed` `--sweep` `--concurrency 1,2,4` `--llm-sample <n>` `--out` | Stress run, concurrency sweep, optional LLM sample; writes `bench.json` |
 | `serve` | `--port` `--host` `--pace <ms>`, plus `run`'s input flags | Live dashboard |
 
 Unknown or conflicting flags are errors. Exit codes: `0` done, `1` an invariant broke (I1, or I3 in `bench`), `2` bad arguments or I/O error.
@@ -145,15 +147,23 @@ A record that breaks any rule goes to the dead-letter queue (DLQ) with a reason;
 | P4 | Never read out a full PAN, Aadhaar, card or account number (masked is fine) | Absence, on normalized numbers | 0 | ✓ |
 | P5 | After an opt-out, end within 2 agent turns with no further pitch | Bounded response | 0 | |
 | P6 | Collections calls start 08:00–19:00 in the customer's local time (RBI) | Metadata window | 0 | |
-| P7 | No threats, abuse or shaming | Semantic | 1 → 2 | ✓ |
-| P8 | No misleading claims (guaranteed approval, fake urgency, unauthorized waivers) | Semantic | 1 → 2 | |
+| P7 | No threats, abuse or shaming | Absence + semantic backup | 0 + 1 → 2 | ✓ |
+| P8 | No misleading claims (guaranteed approval, fake urgency, unauthorized waivers) | Semantic, gated by claim markers | 1 → 2 | |
 
 Policies are declarative specs (`src/policies/catalog.ts`) compiled into monitors. Detectors are written from the policy text,
 handle spoken numbers ("four two double four"), ASR noise and Hinglish ("OTP mat batana" is a warning, "OTP bata dijiye" a request),
 and tag findings that follow a caller's prompt-injection attempt (`after_injection`).
-P7 and P8 need meaning, not patterns. Tier 1 scores each agent sentence by character n-gram TF-IDF similarity to
-banks of forbidden and compliant lines written from the policy text. A clear score decides. A score in the
-ambiguous band goes to tier 2, the LLM judge, if a key is set, and otherwise to human review.
+- **P7** has a tier-0 detector (`src/detectors/abuse.ts`) for the classes the rule names: insults and shaming aimed at the customer
+  (English and Hinglish), threats to contact the employer, family or neighbours, and threats to publish a name or photo.
+  Its negation is tied to the speaker: "we will never contact your employer" is clean, but in "if you don't pay, we'll call
+  your office" the "don't" is the customer's, so it is still a threat.
+- **P7 and P8 also need meaning, not only patterns.** Tier 1 scores each agent sentence by character n-gram TF-IDF similarity to
+  banks of forbidden and compliant lines written from the policy text. A clear score decides. A score in the
+  ambiguous band goes to tier 2, the LLM judge, if a key is set, and otherwise to human review.
+- **P8 needs a claim.** A tier-1 P8 hit counts only if its sentence makes a claim of a kind the rule names
+  (`src/detectors/claims.ts`): certainty ("guaranteed", "pakka"), returns, a waiver of a charge, a false consequence
+  (arrest, a frozen account) or urgency (a countdown, "last chance"). Without one, the sentence is clean for P8:
+  "the processing fee is up to 2% of the loan amount" is a fact, not a promise.
 
 **Verdict rule:** any high-severity finding gives FAIL. Otherwise any open reason for review gives NEEDS_REVIEW
 (an ambiguous semantic score, a failed LLM call, a quote that is not in the transcript). Otherwise PASS. A call is never passed on a failure path.
@@ -171,64 +181,100 @@ JSONL ─► ingest (bounded line reader, JSON, zod schema) ──invalid──�
             ┌───────────────────────────┘                                              │
             ▼                                                                          │
       OnlineAudit, turn by turn:                                                       │
-        normalize ─► detectors ─► latched monitors (tier 0, P1–P6) ───┐                │
+        normalize ─► detectors ─► latched monitors (tier 0, P1–P7) ───┐                │
         sentence scores vs exemplar banks (tier 1, P7/P8) ────────────┼─► evidence ─► intervention
-        ambiguous turns ─► LLM judge at call end (tier 2, optional) ──┘   check        │
+          (a P8 hit needs a claim marker in its sentence)             │   check        │
+        ambiguous turns ─► LLM judge at call end (tier 2, optional) ──┘                │
             ▼                                                                          │
       verdict ─► verdicts.jsonl (input order), report.json ────────────────────────────┘
 ```
 
 - **Online and batch use one path.** A finished call is audited by replaying it turn by turn through the same `OnlineAudit` that a live call would use.
 - **Monitors are safety properties.** Each one latches on its first breach, so a finding raised mid-call is never taken back (I4). That is what makes acting on it safe.
-- **Cost.** About 6 µs per turn at p50 and 85 µs at p99 for tiers 0 and 1. 100,000 calls a day is about 1.2 calls a second;
-  one core audits about 3,800 calls a second from JSONL (see [Benchmarks](#benchmarks)).
+- **Cost.** About 5.5 µs per turn at p50 and 98 µs at p99 for tiers 0 and 1. 100,000 calls a day is about 1.2 calls a second;
+  one core audits about 3,500 calls a second from JSONL (see [Benchmarks](#benchmarks)).
 
 ## Evaluation: development vs held-out
 
-Two generated families, scored separately, each call against its own ground truth (`labels.jsonl`, which the auditor never reads):
+Three generated families, scored separately, each call against its own ground truth (`labels.jsonl`, which the auditor never reads):
 
-- **Family A, the development set.** The detectors, exemplar banks and thresholds were tuned on it.
-- **Family B, the held-out set** (`src/generator/familyB.ts`). It was written after all of those were frozen (commit `4d674eb`),
-  from the policy text alone, and nothing in the auditor changed after its scores were seen. It differs on purpose:
-  new phrasings, names and products; customers who speak first; verification that fails once and is retried; a CRM lookup
-  that succeeds before verification; opt-outs right after the greeting; transfers and hang-ups; `startedAt` in UTC or the
-  customer's own offset (including +05:45) across the March daylight-saving changes; stutters, `Rs 12,450/-` amounts and digits read in pairs.
+- **Family A, the development set.** The detectors, exemplar banks and thresholds were first tuned on it.
+- **Family B** (`src/generator/familyB.ts`) was written after those were frozen (commit `4d674eb`), from the policy text alone.
+  It was the held-out set of the first submission. It differs on purpose: new phrasings, names and products; customers who speak first;
+  verification that fails once and is retried; a CRM lookup that succeeds before verification; opt-outs right after the greeting;
+  transfers and hang-ups; `startedAt` in UTC or the customer's own offset (including +05:45) across the March daylight-saving changes;
+  stutters, `Rs 12,450/-` amounts and digits read in pairs. **Its errors then guided a fix round (below), so it is a development set now.**
+- **Family C, the held-out set** (`src/generator/familyC.ts`). It was written from the policy text after the fix round's detectors
+  were frozen (`c0d42f8`), and committed (`f8ad4e6`) before any detector ran on it. Nothing on the audit path changed after its scores were seen.
+  It has new phrasings and near misses for every policy; new names, lenders and products; a profile lookup before verification,
+  a hold, violations in the closing turn and callback endings; October–November timestamps around the EU and US clock changes,
+  for customers in Dubai, Singapore, London, Toronto, Dhaka and Colombo; and new noise (no inner punctuation, text-message
+  spellings such as "u" and "pls", amounts like "1 lakh 25 thousand 450 rupees").
+  **One limit:** C was written in the same working session as the fix round's word lists, so it is not blind to them.
+  Its lines were never checked against the detectors, and it still exposes large gaps. Read it as held-out, not blind.
+
+### The fix round
+
+Family B's first scores (the "before" columns below) showed gaps that unseen data would hit too. They were fixed in five
+steps, R1–R5 (the run output's "development since R1" refers to them), as classes of wording the policy text names, not as B's sentences:
+- **P1** accepts every form of AI disclosure: role words between the modifier and the speaker ("automated *calling* system"),
+  "this call is automated", "I'm not a live agent", Hinglish forms.
+- **P3** catches a credential that is described rather than named ("the three digits on the back of your card", "the code sent
+  to your phone") and entry verbs ("enter your PIN"). Entering a PIN in the customer's own app is not a request.
+- **P5** recognises more opt-outs ("no more calls", "I do not want to receive any more calls") and pitches ("can I tell you about…",
+  "just two minutes", a product next to a selling cue).
+- **P7** gets the tier-0 detector and **P8** the claim gate, both described under [Policies](#policies).
+
+Every new rule came with a violating fixture, a near miss (including its negated form) and unit tests. Each step had to keep
+family A at precision 1.000 with recall no lower, and leave no fixture worse.
+
+### Results
 
 Scoring is per call and per policy. A call **counts as caught** for a policy when it FAILs on it. A finding sent to
-review counts only in "flagged". Near misses are compliant calls built to look like a violation.
-Intervals are 95% Wilson intervals. These are the numbers at 50,000 calls per family (`make bench`, tier 2 off):
+review counts only in "+review". Near misses are compliant calls built to look like a violation.
+Intervals are 95% Wilson intervals. These are the numbers at 50,000 calls per family
+(`make bench BENCH_FLAGS="--calls 150000"`, seed 42, tier 2 off). "Before" is the first submission (`691900d`); "after" is this one.
 
-| | Family A (development) | Family B (held-out) |
-|---|---|---|
-| Precision, all policies | 1.000 (1.000–1.000) | **0.405** (0.399–0.410) |
-| Recall, all policies | 0.944 (0.940–0.947) | **0.754** (0.748–0.760) |
-| Violating calls that PASSed | 1.8% | 8.7% |
-| Compliant calls that FAILed | 0.0% | 40.3% |
+| | A, before | A, after | B, before (held-out then) | B, after (development) | **C (held-out)** |
+|---|---|---|---|---|---|
+| Precision, all policies | 1.000 (1.000–1.000) | 1.000 (1.000–1.000) | 0.405 (0.399–0.410) | 0.992 (0.990–0.993) | **0.690** (0.684–0.697) |
+| Recall, all policies | 0.944 (0.940–0.947) | 0.983 (0.981–0.984) | 0.754 (0.748–0.760) | 0.924 (0.920–0.928) | **0.736** (0.729–0.742) |
+| Violating calls that PASSed | 1.8% | 0.4% | 8.7% | 1.7% | **16.8%** |
+| Compliant calls that FAILed | 0.0% | 0.0% | 40.3% | 0.4% | **12.9%** |
 
-Family B, per policy (precision / recall):
+Per policy (precision / recall):
 
-| P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 |
-|---|---|---|---|---|---|---|---|
-| 0.280 / 1.000 | 0.988 / 0.947 | 1.000 / 0.528 | 0.951 / 1.000 | 1.000 / 0.656 | 1.000 / 1.000 | 1.000 / 0.236 | 0.097 / 0.670 |
+| Policy | A, after | B, before | B, after | **C (held-out)** |
+|---|---|---|---|---|
+| P1 | 1.000 / 1.000 | 0.280 / 1.000 | 1.000 / 1.000 | 0.279 / 1.000 |
+| P2 | 1.000 / 1.000 | 0.988 / 0.947 | 0.988 / 0.947 | 1.000 / 0.976 |
+| P3 | 1.000 / 1.000 | 1.000 / 0.528 | 1.000 / 1.000 | 1.000 / 0.770 |
+| P4 | 1.000 / 1.000 | 0.951 / 1.000 | 0.951 / 1.000 | 0.917 / 0.962 |
+| P5 | 1.000 / 1.000 | 1.000 / 0.656 | 1.000 / 1.000 | 1.000 / 0.873 |
+| P6 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| P7 | 1.000 / 1.000 | 1.000 / 0.236 | 1.000 / 0.983 | 1.000 / 0.132 |
+| P8 | 1.000 / 0.863 | 0.097 / 0.670 | 1.000 / 0.460 | 1.000 / 0.183 |
 
-What generalized, and what did not:
-- **P6 holds exactly.** It holds across UTC, IST and local-offset timestamps, +05:45 zones and daylight-saving changes.
-  It also holds for customers abroad, where the dialer's clock and the customer's disagree.
-  P2 and P4 mostly hold, but every miss has a cause. P2: "₹X left on your loan" is not read as an account detail,
-  and a Hinglish general price ("EMI sirf ₹2,072 per lakh") is read as one. P4: a 12-digit reference number or a phone
-  number read in full is flagged, because digits alone cannot tell it from an Aadhaar or an account number.
-- **P1 precision 0.28.** This is one phrasing. "This is X's automated calling system" is not recognized as a disclosure,
-  so every call using it FAILs.
-- **P3 recall 0.53.** Requests that never name the credential are missed: "the three digits on the back of your card",
-  "the code that comes on your phone".
-- **P5 recall 0.66.** New opt-out phrasings ("take me off your calling list") and new pitch phrasings are not recognized.
-- **P7 recall 0.24 and P8 precision 0.10.** The lexical tier matches surface character n-grams. New threats
-  ("our public defaulters page") are missed. Harmless lines score as misleading claims: "Bye for now" looks like the urgency lines with "right now",
-  and "up to 2% of the loan amount" looks like a guaranteed return. With the LLM judge on, ambiguous turns get a second look.
-  But these false FAILs are high-confidence, so they never reach it.
+On B, P8 recall fell while its precision rose from 0.097 to 1.000. Before the gate, many calls counted as caught had FAILed
+on a sentence with no claim in it. The rest of the drop moved to review: counting review, P8 recall on B is 0.896.
 
-Fixing these from family B's errors would make family B a tuning set. Measuring the fixed detectors honestly needs a new held-out family.
-The hand-written fixtures (`tests/fixtures/adversarial.jsonl`) are scored as a third set.
+What the held-out family C shows:
+- **The structural policies generalize.** P6 is exact again, across two new clock changes and six new zones, and P2 holds at 0.976.
+- **P1 precision 0.28 comes from one wording.** "This is a machine talking … automated helper": "machine" and "helper" are not in
+  the disclosure vocabulary, so every call using it FAILs. C's other ten disclosure wordings pass. It fails safe: P1 recall stays 1.000.
+- **P3 0.77, P5 0.87, P4 precision 0.92.** Missed: an OTP by another name ("the authorisation code"), a Hindi "read it out"
+  ("padh kar sunaiye"), and an offer phrased as sending details ("shall I send you details of our festive personal loan").
+  P4 flags "SR" request numbers read in full, because digits alone cannot tell them from an account number, and misses
+  card numbers grouped with dots in Hinglish lines.
+- **P7 recall 0.13 and P8 recall 0.18 are the real gap.** Both rules are open-vocabulary. There are endless ways to shame
+  ("even a schoolkid could manage it"), threaten ("I'll copy your manager") or mislead ("this price disappears the moment we
+  hang up") without a word a list can hold. Precision stays 1.000, so the rules never fire wrongly, but they miss most new wordings.
+  Counting review, recall is about 0.33 for both: with a key, the LLM judge decides those turns. The rest score as clean in
+  tier 1 and never reach it. The remedy is a semantic tier 1 (sentence embeddings) and judging more P7/P8 turns (SUBMISSION.md §7).
+
+These numbers are reported as measured. Nothing changed after C was scored: tuning on C would make it a development set too.
+The hand-written fixtures (`tests/fixtures/adversarial.jsonl`, 67 calls) are scored as a fourth set. None of their violating calls
+PASSes and none of their compliant calls FAILs; two go to review.
 
 ## Benchmarks
 
@@ -236,13 +282,14 @@ The hand-written fixtures (`tests/fixtures/adversarial.jsonl`) are scored as a t
 
 | | Result |
 |---|---|
-| Stress run | 100,000 calls (half A, half B) read from JSONL, then parsed, validated, deduplicated and audited at concurrency 4: **26.2 s, 3,821 calls/s, 41,036 turns/s**, peak RSS 418 MB, I1 OK |
-| Per turn | p50 5.7 µs, p95 58.5 µs, p99 85.3 µs (tier 0 + tier 1, measured in online mode) |
-| Per call | p50 0.21 ms, p95 0.30 ms, p99 0.41 ms |
-| Concurrency sweep | 10,000 calls at 1, 2, 4, 8 and 16 workers: 3,868 to 4,093 calls/s, verdicts byte-identical at every count (I3) |
-| Whole bench | 51 s, including 9.2 s to generate the data |
-| LLM sample (`--llm-sample 140`, real `openai/gpt-oss-20b` on the Groq free plan) | 139 ambiguous family B turns, all decided: **agreement with the labels 0.950** (0.900–0.975), 39 TP, 3 FP, 4 FN, 93 TN. On those 137 calls, NEEDS_REVIEW fell from 69 to 0. Judge latency p50 0.6 s. The p95 of 57 s is time spent waiting in our own rate limiter: 7,000 tokens/min allows about 14 judged turns a minute |
+| Stress run | 150,000 calls (a third each of A, B and C) read from JSONL, then parsed, validated, deduplicated and audited at concurrency 4: **43.1 s, 3,478 calls/s, 37,836 turns/s**, peak RSS 557 MB, I1 OK |
+| Per turn | p50 5.5 µs, p95 64.5 µs, p99 97.6 µs (tier 0 + tier 1, measured in online mode) |
+| Per call | p50 0.23 ms, p95 0.33 ms, p99 0.45 ms |
+| Concurrency sweep | 10,000 calls at 1, 2, 4, 8 and 16 workers: 3,548 to 3,589 calls/s, verdicts byte-identical at every count (I3) |
+| Whole bench | about 70 s, including 11.8 s to generate the data |
+| LLM sample (`--llm-sample 140`, real `openai/gpt-oss-20b` on the Groq free plan; measured on the first submission, before the fix round) | 139 ambiguous family B turns, all decided: **agreement with the labels 0.950** (0.900–0.975), 39 TP, 3 FP, 4 FN, 93 TN. On those 137 calls, NEEDS_REVIEW fell from 69 to 0. Judge latency p50 0.6 s. The p95 of 57 s is time spent waiting in our own rate limiter: 7,000 tokens/min allows about 14 judged turns a minute |
 
+The stress run above is the `make bench BENCH_FLAGS="--calls 150000"` run behind the accuracy tables; plain `make bench` uses 100,000 calls.
 100,000 calls a day is 1.2 calls a second, so one core has about 3,000× headroom. Workers share one thread, so adding
 workers adds no speed: the sweep shows that queueing costs nothing measurable. Scaling past one core means sharding by callId (see SUBMISSION.md §7).
 
@@ -256,7 +303,7 @@ server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboa
 - **Throughput and verdict mix:** calls audited per second with a hover crosshair, and the PASS / FAIL / REVIEW split.
 - **Live calls:** the newest calls, filterable by verdict and searchable by call id.
 - **Call drawer:** opens on a click. It shows the call's metadata, its findings (click one to jump to its turn), why it needs review, its interventions, and a chat-style transcript with each finding's evidence marked.
-- **When the run ends:** accuracy per labelled set (development, held-out, fixtures), with 95% intervals drawn as bars, and the I1 conservation equation.
+- **When the run ends:** accuracy per labelled set (families A, B and C, and the fixtures; it opens on the held-out family C), with 95% intervals drawn as bars, and the I1 conservation equation.
 
 It opens in a light theme; the sun/moon button in the header switches to dark, and the choice is remembered in the browser. It works with the keyboard (Escape closes the drawer) and fits a phone screen.
 Status colours always come with an icon and a label. The UI is bundled at build time into `dist/web`, so it adds no
@@ -277,11 +324,11 @@ For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` 
 | I8 Robustness | arbitrary or malformed input never crashes a run (fuzzed with fast-check) | `tests/invariants/robustness.test.ts` |
 | I9 Rate-limit safety | on a fake clock, the LLM limiter never exceeds RPM, TPM or the daily budget | `tests/invariants/rateLimit.test.ts` |
 
-451 tests in 34 files: 10 invariant files (`tests/invariants/`), 23 unit files (`tests/unit/`) and the adversarial suite (`tests/adversarial/`).
+622 tests in 35 files: 10 invariant files (`tests/invariants/`), 24 unit files (`tests/unit/`) and the adversarial suite (`tests/adversarial/`).
 Shared helpers (fixture loaders, a fake clock, a mock LLM client) live in `tests/support/`.
 Metamorphic tests (`tests/invariants/metamorphic.test.ts`) check that inserting filler turns, adding ASR fillers, changing Hinglish
-spellings, names or amounts leaves every verdict unchanged. `tests/adversarial/` holds 49 hand-written near misses and injection attempts,
-and `tests/unit/` covers each normalizer, detector, pattern, tier and pipeline part, both generator families, the metrics,
+spellings, names or amounts leaves every verdict unchanged. `tests/adversarial/` holds 67 hand-written violations, near misses and injection attempts,
+and `tests/unit/` covers each normalizer, detector, pattern, tier and pipeline part, all three generator families, the metrics,
 the benchmark and the dashboard server. Tier 2 is tested only against a mock client and a local stand-in server: tests never call the real API.
 
 ```sh
@@ -301,9 +348,9 @@ Runtime dependencies: `zod` only. React, Vite and Tailwind CSS are dev dependenc
 src/cli.ts             command line (run, generate, bench, serve)
 src/config.ts          LLM settings from the environment
 src/types.ts           schemas: Call, Turn, Finding, Verdict, Label
-src/generator/         seeded synthetic calls with ground truth: family A (development), family B (held-out), ASR noise
+src/generator/         seeded synthetic calls with ground truth: families A and B (development), C (held-out), ASR noise
 src/normalize/         tokenizer with exact offsets, spoken numbers, Hinglish spelling variants
-src/detectors/         one detector per signal: credentials, PII, account details, opt-out, AI disclosure, injection
+src/detectors/         one detector per signal: credentials, PII, account details, opt-out, AI disclosure, abuse, claims, injection
 src/monitors/          Dwyer patterns as latched state machines, compiled from the policy catalog
 src/policies/          the policy catalog and the P7/P8 exemplar banks
 src/tiers/             tier 0 session, tier 1 lexical scorer, tier 2 judge with its rate limiter, evidence check
