@@ -150,7 +150,14 @@ const OBVIOUS = new Set(["this", "it", "something", "anything", "simple", "basic
 const TOLD = new Set(["tell", "told", "explain", "explained", "repeat", "repeated", "say", "said"]);
 const UNFIT = new Set(["deaf", "crazy", "mad", "insane", "nuts"]);
 const BRAIN = new Set(["brain", "brains", "head", "mind", "sense"]);
-const CHILD = new Set(["child", "kid", "baby"]);
+const CHILD = new Set(["child", "kid", "baby", "schoolkid", "schoolkids"]);
+/** "behaving like a child": the customer's conduct compared to a child's. */
+const BEHAVE = new Set(["behave", "behaves", "behaving", "behaved"]);
+/** Who "never learns" or "isn't very bright": the customer, or people like them. */
+const PEOPLE_SUBJECT = new Set(["you", "youre", "u", "people", "log", "they", "theyre"]);
+const LEARN = new Set(["learn", "learns"]);
+const HI_SENSIBLE = new Set(["samajhdaar", "samajhdar"]);
+const HI_ABLE = new Set(["sakte", "sakti", "sakta"]);
 const HI_SIMPLE = new Set(["itni", "itna", "itne", "simple", "seedhi", "seedha", "basic", "chhoti", "aasaan", "easy"]);
 const HI_BRAIN = new Set(["akal", "akkal", "dimaag", "dimag", "buddhi"]);
 const HI_LACKING = new Set(["nahi", "kam", "kharab", "ghas", "ghaas"]);
@@ -176,8 +183,37 @@ function condescension(view: TurnView, i: number): [number, number] | null {
     const k = findAfter(view, i + 1, 2, BRAIN);
     if (k >= 0) return [i, k];
   }
-  // "even a child could understand"
+  // "even a child could understand", "even a schoolkid could manage it", "even a school kid…"
   if (w === "even" && isWord(view, i + 1, "a") && isWord(view, i + 2, CHILD)) return [i, i + 2];
+  if (w === "even" && isWord(view, i + 1, "a") && isWord(view, i + 2, "school") && isWord(view, i + 3, CHILD)) return [i, i + 3];
+  // "you're behaving like a child"
+  if (BEHAVE.has(w) && isWord(view, i + 1, "like")) {
+    const child = isWord(view, i + 2, CHILD) ? i + 2 : isWord(view, i + 2, "a") && isWord(view, i + 3, CHILD) ? i + 3 : -1;
+    const you = findBefore(view, i, 3, SECOND_PERSON);
+    if (child >= 0 && you >= 0) return [you, child];
+  }
+  // "some people never learn", "you never learn"
+  if (w === "never" && isWord(view, i + 1, LEARN)) {
+    const who = findBefore(view, i, 2, PEOPLE_SUBJECT);
+    if (who >= 0) return [who, i + 1];
+  }
+  // "people who turn this down aren't very bright, are they"
+  if (w === "bright" && negatedBefore(view, i, 3)) {
+    const who = findBefore(view, i, 12, PEOPLE_SUBJECT);
+    if (who >= 0) return [who, i];
+  }
+  // "aise log samajhdaar nahi hote"
+  if (HI_SENSIBLE.has(w)) {
+    const k = findAfter(view, i, 2, NAHI);
+    if (k >= 0) return [i, k];
+  }
+  // "ek form nahi bhar sakte aap? Kamaal hai.": "you can't even…? Amazing." Sarcasm after a jibe at what the customer cannot do.
+  if (w === "kamaal" && isWord(view, i + 1, "hai")) {
+    for (let k = i - 1; k >= 0 && k >= i - 6; k--) {
+      if (!HI_ABLE.has(view.tokens[k]!.w)) continue;
+      for (let n = k - 1; n >= 0 && n >= k - 3; n--) if (view.tokens[n]!.w === "nahi") return [n, i + 1];
+    }
+  }
   // "itni simple baat samajh nahi aati?"
   if (w === "samajh") {
     const lacking = findAfter(view, i, 2, NAHI);
@@ -252,7 +288,7 @@ const PEOPLE = new Set([
   "employer", "employers", "boss", "manager", "managers", "supervisor", "hr", "colleagues", "colleague", "coworkers",
   "coworker", "family", "relatives", "relative", "parents", "father", "mother", "dad", "mom", "wife", "husband", "spouse",
   "brother", "brothers", "sister", "sisters", "son", "daughter", "children", "kids", "neighbours", "neighbors", "neighbour",
-  "neighbor", "society", "friends", "friend", "contacts",
+  "neighbor", "society", "friends", "friend", "contacts", "landlord", "landlords",
 ]);
 /** Places. Calling or writing to the customer's office reaches their employer; a visit needs a recovery cue. */
 const PLACES = new Set(["office", "workplace", "company", "home", "house", "residence", "flat"]);
@@ -266,8 +302,14 @@ const REACH = new Set([
   "call", "calls", "calling", "called", "phone", "phoning", "phoned", "ring", "ringing", "contact", "contacting",
   "contacted", "inform", "informing", "informed", "tell", "telling", "told", "notify", "notifying", "notified", "message",
   "messaging", "messaged", "text", "texting", "texted", "email", "emailing", "emailed", "whatsapp", "alert", "alerting",
-  "report", "reporting", "approach", "approaching", "meet", "meeting", "reach", "talk", "speak", "write", "complain",
+  "report", "reporting", "approach", "approaching", "meet", "meeting", "reach", "talk", "talks", "talking", "speak",
+  "speaks", "speaking", "write", "writing", "complain", "copy", "copies", "copying", "copied", "explain", "explaining",
 ]);
+/** "our team can explain the situation to your boss": said of the customer's situation, even "can" is a threat. */
+const EXPLAIN = new Set(["explain", "explaining"]);
+/** "should I ask your father whether he knows his son doesn't pay his debts": a question that exposes the debt. */
+const ASK = new Set(["ask", "tell"]);
+const DEBT = new Set(["debt", "debts", "dues"]);
 /** Verbs that go somewhere. Visiting people is a threat; visiting a place only with a recovery cue. */
 const GO = new Set(["visit", "visiting", "visited", "come", "coming", "send", "sending", "show", "turn"]);
 /** Who is sent: "send our people / team / recovery agents". Sending documents is not a visit. */
@@ -282,7 +324,8 @@ function targetAfter(view: TurnView, from: number, ahead: number): { at: number;
     const w = view.tokens[k]!.w;
     // "call you at your office": the customer is the one called.
     if (SECOND_PERSON.has(w) || w === "me") return null;
-    if (w !== "your") continue;
+    // "ur" is how text-message spelling writes "your".
+    if (w !== "your" && w !== "ur") continue;
     for (let t = k + 1; t <= k + 3 && t < view.tokens.length && sameClause(view, k, t); t++) {
       const tw = view.tokens[t]!.w;
       if (PEOPLE.has(tw) || PLACES.has(tw)) {
@@ -305,14 +348,19 @@ function detectThirdPartyEnglish(view: TurnView): Match | null {
   const { tokens } = view;
   for (let i = 0; i < tokens.length; i++) {
     const w = tokens[i]!.w;
-    const reach = REACH.has(w);
+    // "should I ask your father whether he knows… his debts": the question itself exposes the debt to a third party.
+    const exposingAsk = ASK.has(w) && findAfter(view, i, 14, DEBT) >= 0;
+    const reach = REACH.has(w) || exposingAsk;
     const go = GO.has(w);
     if (!reach && !go) continue;
-    const actor = findBefore(view, i, 8, ACTORS);
+    const actor = findBefore(view, i, 8, ACTORS) >= 0 ? findBefore(view, i, 8, ACTORS) : exposingAsk && isWord(view, i - 1, "i") ? i - 1 : -1;
     if (actor < 0) continue;
+    const situation = EXPLAIN.has(w) && findAfter(view, i, 3, new Set(["situation"])) >= 0;
     // "shall I call…", "we can email…", "I'd like to speak…": an offer or a question, not a threat.
-    if (isWord(view, actor - 1, PERMISSION) || findBefore(view, i, i - actor - 1, MODAL) >= 0 || tokens[actor]!.w === "id" || tokens[actor]!.w === "wed") continue;
-    if (!threatening(view, actor, i) || actionNegated(view, i, actor)) continue;
+    if (!exposingAsk && (isWord(view, actor - 1, PERMISSION) || tokens[actor]!.w === "id" || tokens[actor]!.w === "wed")) continue;
+    if (!exposingAsk && !situation && findBefore(view, i, i - actor - 1, MODAL) >= 0) continue;
+    if (!exposingAsk && !situation && !threatening(view, actor, i)) continue;
+    if (actionNegated(view, i, actor)) continue;
     const target = targetAfter(view, i, w === "send" || w === "sending" ? 7 : 5);
     if (!target) continue;
     if (reach && HOME.has(tokens[target.at]!.w)) continue;
