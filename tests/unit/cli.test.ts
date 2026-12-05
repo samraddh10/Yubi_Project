@@ -129,14 +129,16 @@ describe("bench command", () => {
     const out = mkdtempSync(join(tmpdir(), "vaa-cli-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      const args = ["bench", "--calls", "0", "--trials", "2", "--trial-calls", "60", "--sweep", "0", "--load", "50,100", "--load-seconds", "1", "--burst", "0", "--out", out];
+      const args = ["bench", "--calls", "0", "--trials", "2", "--trial-calls", "60", "--threads", "1", "--sweep", "0", "--load", "50,100", "--load-seconds", "1", "--burst", "0", "--out", out];
       expect(await main(args)).toBe(0);
       const report = JSON.parse(readFileSync(join(out, "bench.json"), "utf8")) as {
         stress: unknown;
+        scaling: unknown;
         trials: { trials: number; calls: number; callsPerSec: { n: number } };
         load: { ok: boolean; steps: { name: string; segments: { seconds: number }[] }[] };
       };
       expect(report.stress).toBeNull();
+      expect(report.scaling).toBeNull();
       expect([report.trials.trials, report.trials.calls, report.trials.callsPerSec.n]).toEqual([2, 60, 2]);
       expect(report.load.ok).toBe(true);
       expect(report.load.steps.map((s) => s.name)).toEqual(["50× production", "100× production"]);
@@ -154,6 +156,19 @@ describe("bench command", () => {
     await expect(main(["bench", "--load-seconds", "1.5"])).rejects.toThrow(/--load-seconds must be an integer/);
     await expect(main(["bench", "--burst", "-5"])).rejects.toThrow(/--burst must be an integer from 0/);
     await expect(main(["bench", "--concurrency", "0,2"])).rejects.toThrow(/--concurrency must be a comma-separated list of integers from 1 to 256/);
+    await expect(main(["bench", "--threads", "1,x"])).rejects.toThrow(/--threads must be a comma-separated list of integers from 1 to 256/);
+  });
+});
+
+describe("run --threads", () => {
+  it("rejects a bad thread count, and threads together with tier 2", async () => {
+    await expect(main(["run", "--threads", "0"])).rejects.toThrow(/--threads must be an integer from 1 to 256/);
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    try {
+      await expect(main(["run", "--threads", "2", "--generate", "5"])).rejects.toThrow(/--threads above 1 audits without tier 2/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
