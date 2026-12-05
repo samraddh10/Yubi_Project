@@ -503,7 +503,7 @@ share one thread, so adding workers adds no speed (the sweep); adding threads do
 `make dashboard`, then open http://127.0.0.1:8080 (locally: `npm run build && node dist/cli.js serve`). Both listen on this
 machine only, because the page shows transcripts with customer names and numbers: Docker publishes the port on 127.0.0.1,
 and `serve` binds 127.0.0.1 unless `--host` says otherwise.
-The server audits the sample at a watchable pace (`--pace`, ms per call per worker) and streams each verdict over
+The server audits the sample at full speed (add `--pace 20`, ms per call per worker, to watch it call by call) and streams each verdict over
 server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboard/web/`). The app shows:
 - **Live status and KPIs:** calls audited, pass / fail / review shares, and mid-call interventions.
 - **Policy breakdown:** per policy, a stacked FAIL/review bar with exact counts, an interventions count, and whether a rule or the semantic tier checks it.
