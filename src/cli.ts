@@ -8,7 +8,7 @@ import { formatBench, runBench } from "./metrics/bench.ts";
 import { evaluateSet, formatEvaluation, readTruths, type LabelledSet, type Truth } from "./metrics/confusion.ts";
 import { buildReport, formatSummary } from "./metrics/report.ts";
 import { auditCallAsync, runPipeline, type PipelineOptions } from "./pipeline/auditor.ts";
-import { fileSource, type Source } from "./pipeline/ingest.ts";
+import { fileSource, inputSources, type Source } from "./pipeline/ingest.ts";
 import { createGroqJudge } from "./tiers/tier2Groq.ts";
 
 /** Commands the CLI understands. Later phases fill in the real work behind each one. */
@@ -32,7 +32,10 @@ Commands:
   run        Audit calls (the default command). Without --input it audits a sample: generated family A and
              family B calls (development sets), family C calls (held-out), then the hand-written adversarial
              and malformed fixtures, and scores each set against its ground truth.
-               --input <file|->     JSONL calls to audit ("-" reads stdin)
+               --input <path|->     calls to audit: JSONL (any extension but .json/.txt; "-" reads stdin),
+                                    a .json file (a list of calls, or one), a .txt transcript ("Agent: …"
+                                    lines), or a directory of such files. Other shapes are mapped by the
+                                    input adapter; see README "Input format"
                --labels <file>      ground truth for --input (labels.jsonl format), to score the run
                --generate <n>       family A calls in the sample (default 2000)
                --held-out <n>       family B calls in the sample (default 2000; held out until the R1–R5 fixes)
@@ -194,7 +197,10 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
     if (sampleFlags.length) throw new Error(`--input cannot be combined with ${sampleFlags.map((f) => `--${f}`).join(", ")}, which shape the built-in sample`);
     const input = stringFlag(flags, "input", "-");
     if (input !== "-" && !existsSync(input)) throw new Error(`--input file not found: ${input}`);
-    sources.push(fileSource(input));
+    const found = inputSources(input);
+    if (found.skipped.length) console.warn(`note: ${input}: skipped ${found.skipped.length} file(s) that are not .jsonl, .ndjson, .json or .txt: ${found.skipped.slice(0, 5).join(", ")}${found.skipped.length > 5 ? ", …" : ""}`);
+    if (found.sources.length === 0) console.warn(`note: ${input}: no input files found`);
+    sources.push(...found.sources);
     if (flags.labels !== undefined) {
       const labels = stringFlag(flags, "labels", "");
       if (!existsSync(labels)) throw new Error(`--labels file not found: ${labels}`);
@@ -240,7 +246,7 @@ async function run(flags: ParsedArgs["flags"]): Promise<number> {
   let audit: PipelineOptions["audit"];
   if (llm) {
     const judge = createGroqJudge(llm);
-    audit = (call) => auditCallAsync(call, { judge, maxEscalations: llm.maxEscalationsPerCall });
+    audit = (call, input) => auditCallAsync(call, { judge, maxEscalations: llm.maxEscalationsPerCall, input });
   }
   const result = await runPipeline(sources, { concurrency, audit });
   // Scoring happens here, after the audit: labels never reach the auditor (I7).
