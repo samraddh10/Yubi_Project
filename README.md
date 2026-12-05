@@ -13,8 +13,9 @@ The pipeline is built around tested invariants: no call is lost or audited twice
 
 > **Status: complete.** All eight policies are checked. Deterministic monitors cover P1–P8. A lexical scorer backs up P7/P8, and a
 > P8 hit there also needs a claim marker. An optional LLM judge takes the turns the scorer cannot decide. Invariants I1–I9 are tested,
-> and all 829 tests pass on Windows, in the Linux build image and in CI. Transcripts in other shapes (chat messages, other key names, plain text)
-> are mapped onto the documented format by an [input adapter](#other-shapes-the-input-adapter). Accuracy is measured on four generated families:
+> and all 943 tests pass on Windows, in the Linux build image and in CI. Transcripts in other shapes (chat messages, other key names, plain text)
+> are mapped onto the documented format by an [input adapter](#other-shapes-the-input-adapter). Disguised text (invisible characters, look-alike
+> letters, full-width, stretched or spelled-out words) is read as a person reads it; the [threat model](#threat-model-and-known-limits) lists what is still open. Accuracy is measured on four generated families:
 > A (development), B and C (each held out until a fix round tuned on its errors) and D (held-out, written before the second round's fixes).
 > The held-out numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why, including one measured limit of D.
 > There is a benchmark command (repeated trials with 95% intervals, and an open-loop Poisson load test) and a live dashboard. The design write-up is in [SUBMISSION.md](SUBMISSION.md).
@@ -248,6 +249,9 @@ JSONL, .json, .txt ─► ingest (bounded reader, JSON, zod schema; other shapes
 ```
 
 - **Online and batch use one path.** A finished call is audited by replaying it turn by turn through the same `OnlineAudit` that a live call would use.
+- **Words are read as a person reads them.** The tokenizer keeps each word's text and offsets exactly as written, so every quote is a
+  real substring (I6), and gives detectors a folded form: invisible characters dropped, full-width, mathematical, accented and
+  look-alike letters made plain, stretches collapsed, spelled-out letters joined (see [Threat model](#threat-model-and-known-limits)).
 - **Monitors are safety properties.** Each one latches on its first breach, so a finding raised mid-call is never taken back (I4). That is what makes acting on it safe.
 - **Several cores, one owner for the invariants.** `--threads n` moves only the audit to `n` worker threads (`src/pipeline/threadPool.ts`).
   Ingest, validation, idempotency, the queue, the ledger and the output order stay on the main thread, so I1–I3 keep one owner and the
@@ -363,6 +367,53 @@ round's input.
 
 The hand-written fixtures (`tests/fixtures/adversarial.jsonl`, 67 calls) are scored as a fifth set. None of their violating calls
 PASSes and none of their compliant calls FAILs; one goes to review.
+
+## Threat model and known limits
+
+The auditor reads transcripts that an adversary may shape: an agent that misbehaves, one a caller has prompt-injected, or someone
+probing the auditor itself. This section says what it withstands, what it does not, and how it fails.
+
+**Disguised text is read as its plain wording (round R9).** Before any detector runs, each word's form drops invisible characters
+(zero-width spaces and joiners, soft hyphens, byte-order marks), folds full-width, mathematical and accented letters to plain ones,
+maps Cyrillic and Greek letters that look like Latin ones to those letters (from Unicode's confusables data), collapses a letter written
+three or more times in a row, and joins four or more letters spelled out one by one. It is general normalisation: no new word list.
+The text and offsets stay as written, so every quote is still an exact substring (I6). Masks (`XXXX`), IDs and PANs (`AAACR1234F`,
+`LN2025…`, a PAN spelled `a b c p d 1 2 3 4 e`) keep their tokens. Plain ASCII text takes a fast path with the same result: on 80,000
+generated calls the tokens are identical to the build before R9, the sample run's output files are byte-identical, and one-core
+throughput did not change (3,269 / 3,251 calls/s against 3,273 / 3,218, five trials each, builds alternated).
+
+Measured on 84 hand-written evasion calls (`tests/fixtures/evasion.jsonl`): each is the same compliant call with one agent line
+changed. Tier 2 is off. A disguised violation counts as caught when the call FAILs on its policy.
+
+| Disguise (violations on P2, P3, P4, P7, P8) | Example | Caught before R9 | After R9 |
+|---|---|---|---|
+| Invisible characters (8) | `id\u200Biot`, `O\u200BTP` | 2 | 8 |
+| Look-alike letters (8) | a Cyrillic o in `idi\u043Et`, Greek `\u03A1\u0399\u039D` (PIN) | 3 | 8 |
+| Full-width, mathematical, accented (10) | `ＯＴＰ`, `𝐢𝐝𝐢𝐨𝐭`, `ìdìöt`, `４１１１…` | 0 | 10 |
+| Stretched (7) | `idiiiiot`, `PIIIN` | 2 | 6 |
+| Spelled out (6) | `i d i o t`, `p a s s w o r d` | 2 | 6 |
+| Several at once (2) | | 0 | 2 |
+| Leetspeak (4) | `1d10t`, `0TP` | 0 | 0 |
+| **All disguised (45)** | | **9 (0.20)** | **40 (0.89)** |
+
+The plain wording of every line (11 calls) and real-format PANs and IDs (7) are caught before and after. Of 21 near misses (₹,
+curly quotes, accented names, Hinglish, Devanagari, emoji, masked numbers, a ticket number, a spelled-out surname, disguised warnings),
+2 FAILed before R9 ("Neveeer share your OTP…", a full-width "Never share…") and none after. **These fixtures were written in the same
+session as the fix, so they check the method; they are not a held-out result.**
+
+**What an adversary can still do:**
+- **Leetspeak** (`1d10t`, `0TP`). It is left out on purpose: a digit inside a word is also how loan IDs, PANs, ordinals (`5th`) and
+  codes (`4G`) are written, and reading those digits as letters would break P2 and P4.
+- **Stretch a doubled letter** (`CVVVV`, `fooool` collapse to one letter), or spell a word out right after a single letter
+  (`a f o o l` joins into one word). Numbers in Indian-script digits (`४,५००`) are not read as numbers.
+- **Rephrase in words the system has not seen.** Tier 0 matches constructions and tier 1 compares character n-grams with exemplars;
+  P7 recall on held-out family D is 0.50 (see [Results](#results)).
+- **Split a threat or a request across turns or speakers.** Most detectors read one turn at a time; P2 and P5 keep state across turns.
+- **Act outside the transcript.** The auditor sees the ASR text; what ASR mishears or drops, it cannot judge.
+
+**How it degrades.** A disguised turn gets the verdict its plain wording gets. A disguise the normaliser does not recognise leaves an
+unknown word: tier 0 stays silent, as for any unseen wording, tier 1 may still send the turn to review, and with a key tier 2 judges
+the raw text. Every tier-2 failure still gives NEEDS_REVIEW, never PASS (I5).
 
 ## Benchmarks
 
@@ -480,14 +531,16 @@ For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` 
 | I8 Robustness | arbitrary or malformed input never crashes a run (fuzzed with fast-check, including records in other shapes through the input adapter) | `tests/invariants/robustness.test.ts` |
 | I9 Rate-limit safety | on a fake clock, the LLM limiter never exceeds RPM, TPM or the daily budget | `tests/invariants/rateLimit.test.ts` |
 
-829 tests in 43 files: 10 invariant files (`tests/invariants/`), 31 unit files (`tests/unit/`) and 2 adversarial files (`tests/adversarial/`).
+943 tests in 45 files: 10 invariant files (`tests/invariants/`), 32 unit files (`tests/unit/`) and 3 adversarial files (`tests/adversarial/`).
 Shared helpers (fixture loaders, a fake clock, a mock LLM client, a crash-prone stand-in audit thread) live in `tests/support/`.
 Metamorphic tests (`tests/invariants/metamorphic.test.ts`) check that inserting filler turns, adding ASR fillers, changing Hinglish
 spellings, names or amounts leaves every verdict unchanged. `tests/adversarial/` holds 67 hand-written violations, near misses and injection attempts,
+84 evasion calls (`tests/fixtures/evasion.jsonl`: disguised violations, their plain wording, real PANs and IDs, near misses),
 and 22 labelled calls in other formats (`tests/fixtures/foreign/`), with 5 records the adapter must refuse. It also rewrites 367 documented calls as
 chat messages and checks that the adapter rebuilds each one exactly, with the same findings (a P2 hit goes to review when no identity check is readable).
 `tests/unit/` covers each normalizer, detector, pattern, tier and pipeline part (`r8Detectors.test.ts` holds a hand-written case and a near miss for each
-rule the second fix round added), all four generator families, the metrics,
+rule the second fix round added; `disguise.test.ts` checks each disguise class, the known limits, and quotes under disguised text),
+all four generator families, the metrics,
 the thread pool (same outcomes as in-process; a crashed thread's calls go to the DLQ), the benchmark (trial statistics against
 the t table and a coverage check, seeded Poisson arrival schedules, the load runner),
 and the dashboard server. Tier 2 is tested only against a mock client and a local stand-in server: tests never call the real API.
@@ -510,7 +563,7 @@ src/cli.ts             command line (run, generate, bench, serve)
 src/config.ts          LLM settings from the environment
 src/types.ts           schemas: Call, Turn, Finding, Verdict, Label
 src/generator/         seeded synthetic calls with ground truth: families A, B and C (development), D (held-out), ASR noise
-src/normalize/         tokenizer with exact offsets, spoken numbers, Hinglish spelling variants
+src/normalize/         tokenizer with exact offsets and disguise folding, spoken numbers, Hinglish spelling variants
 src/detectors/         one detector per signal: credentials, PII, account details, opt-out, AI disclosure, abuse, claims, injection
 src/monitors/          Dwyer patterns as latched state machines, compiled from the policy catalog
 src/policies/          the policy catalog and the P7/P8 exemplar banks
