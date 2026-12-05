@@ -16,7 +16,8 @@ test:
 	docker build --target build -t $(IMAGE):build .
 	docker run --rm $(IMAGE):build npx vitest run
 
-## 100k-call stress run, concurrency sweep (I3 at scale). Add the LLM sample with: make bench BENCH_FLAGS="--llm-sample 140"
+## 100k-call stress run, 5 repeated trials with 95% intervals, concurrency sweep (I3 at scale), open-loop Poisson load test.
+## Add the LLM sample with: make bench BENCH_FLAGS="--llm-sample 140"
 bench: build
 	docker run --rm --init $(ENV_FLAGS) $(IMAGE) bench $(BENCH_FLAGS)
 
