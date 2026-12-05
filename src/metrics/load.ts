@@ -1,6 +1,9 @@
 import { FAMILIES, generateCalls, splitAcrossFamilies } from "../generator/generate.ts";
 import { deriveSeed } from "../generator/rng.ts";
-import { auditCall, runPipeline, type WorkItem } from "../pipeline/auditor.ts";
+import { auditCall, runPipeline, type AuditOutcome, type WorkItem } from "../pipeline/auditor.ts";
+import type { InputInfo } from "../pipeline/adapter.ts";
+import { AuditThreadPool, defaultConcurrency } from "../pipeline/threadPool.ts";
+import type { Call } from "../types.ts";
 import { InMemoryQueue } from "../pipeline/inMemoryQueue.ts";
 import type { ConservationReport } from "../pipeline/ledger.ts";
 import { PRODUCTION_CALLS_PER_SEC, poissonArrivals, type RateSegment } from "./arrivals.ts";
@@ -25,7 +28,9 @@ export interface LoadOptions {
   /** The burst's shape; default DEFAULT_BURST (tests shorten it). */
   burstShape?: BurstShape;
   seed: number;
-  /** Default 4, as in `run`. */
+  /** Audit threads (1: in-process, the default). */
+  threads?: number;
+  /** Default: as `run` (4 in-process, 2 per thread with threads). */
   concurrency?: number;
   /** Default 256, as in `run`. */
   queueCapacity?: number;
@@ -42,7 +47,7 @@ export interface LoadStep {
   wallMs: number;
   /** Scheduled arrival → verdict, per audited call. */
   latencyMs: LatencySummary;
-  /** Time inside the auditor only. */
+  /** From hand-off to the auditor until its verdict: the audit itself in-process; with threads, the round trip too. */
   serviceMs: LatencySummary;
   /** How late each record reached ingest after its arrival time: timer granularity, a busy thread, or a full queue. */
   sourceLagMs: LatencySummary;
@@ -66,6 +71,7 @@ export interface LoadStep {
 
 export interface LoadReport {
   productionPerSec: number;
+  threads: number;
   concurrency: number;
   queueCapacity: number;
   steps: LoadStep[];
@@ -75,6 +81,8 @@ export interface LoadReport {
 
 interface StepSpec {
   name: string;
+  /** Seeds the arrival schedule: the same step gets the same arrivals in any run, on any thread count. */
+  key: number;
   segments: RateSegment[];
   /** Index of the burst's peak segment. */
   peak?: number;
@@ -103,15 +111,20 @@ export function burstSegments(peakMultiple: number, shape: BurstShape = DEFAULT_
 const times = (m: number) => `${m.toLocaleString("en-US")}×`;
 
 function stepSpecs(opts: LoadOptions): StepSpec[] {
+  const on = (opts.threads ?? 1) > 1 ? ` on ${opts.threads} threads` : "";
   const steps: StepSpec[] = opts.multiples.map((m) => ({
-    name: `${times(m)} production`,
+    name: `${times(m)} production${on}`,
+    key: m,
     segments: [{ ratePerSec: m * PRODUCTION_CALLS_PER_SEC, seconds: opts.seconds }],
   }));
   if (opts.burstMultiple && opts.burstMultiple > 0) {
-    steps.push({ name: `burst to ${times(opts.burstMultiple)}`, segments: burstSegments(opts.burstMultiple, opts.burstShape), peak: 1 });
+    const key = 0xb0000000 + opts.burstMultiple;
+    steps.push({ name: `burst to ${times(opts.burstMultiple)}${on}`, key, segments: burstSegments(opts.burstMultiple, opts.burstShape), peak: 1 });
   }
   return steps;
 }
+
+type Audit = (call: Call, input?: InputInfo) => AuditOutcome | Promise<AuditOutcome>;
 
 /** `n` generated calls as JSONL lines, families A, B and C in turn, so every step sees the same mix. */
 function callPool(n: number, seed: number): { ids: string[]; lines: string[] } {
@@ -151,9 +164,9 @@ async function runStep(
   arrivals: readonly number[],
   pool: { ids: string[]; lines: string[] },
   batch: ReadonlyMap<string, string>,
-  concurrency: number,
-  queueCapacity: number,
+  run: { audit: Audit; concurrency: number; queueCapacity: number },
 ): Promise<LoadStep> {
+  const { audit, concurrency, queueCapacity } = run;
   const n = arrivals.length;
   const index = new Map<string, number>();
   for (let i = 0; i < n; i++) index.set(pool.ids[i]!, i);
@@ -188,9 +201,9 @@ async function runStep(
     concurrency,
     queue,
     // The same audit `run` does, timed at the moment the verdict exists.
-    audit: (call, input) => {
+    audit: async (call, input) => {
       const start = performance.now();
-      const out = auditCall(call, { input });
+      const out = await audit(call, input);
       const end = performance.now();
       service.push(end - start);
       const i = index.get(call.callId);
@@ -248,27 +261,38 @@ async function runStep(
 }
 
 export async function runLoad(opts: LoadOptions, log: (line: string) => void = () => {}): Promise<LoadReport> {
-  const concurrency = opts.concurrency ?? 4;
+  const threads = opts.threads ?? 1;
+  const concurrency = opts.concurrency ?? defaultConcurrency(threads);
   const queueCapacity = opts.queueCapacity ?? 256;
   const specs = stepSpecs(opts);
-  const schedules = specs.map((spec, i) => poissonArrivals(spec.segments, deriveSeed(opts.seed, 0x10ad, i + 1)));
-  const pool = callPool(Math.max(0, ...schedules.map((s) => s.length)), opts.seed + 4);
-  // The reference: the same calls audited as one batch. It also warms the JIT up before the first step.
-  const reference = await runPipeline([{ name: "batch", lines: pool.lines }], { concurrency: 1 });
-  const batch = new Map(reference.verdicts.map((v) => [v.callId, JSON.stringify(v)]));
+  // Each step's schedule depends on the step, not on its position or the thread count: a burst on threads replays the same arrivals.
+  const schedules = specs.map((spec) => poissonArrivals(spec.segments, deriveSeed(opts.seed, 0x10ad, spec.key)));
+  const calls = callPool(Math.max(0, ...schedules.map((s) => s.length)), opts.seed + 4);
+  const threadPool = threads > 1 ? new AuditThreadPool({ threads }) : null;
+  try {
+    const audit: Audit = threadPool ? (call, input) => threadPool.audit(call, input) : (call, input) => auditCall(call, { input });
+    // The reference: the same calls audited in-process as one batch. It also warms the JIT up before the first step.
+    const reference = await runPipeline([{ name: "batch", lines: calls.lines }], { concurrency: 1 });
+    const batch = new Map(reference.verdicts.map((v) => [v.callId, JSON.stringify(v)]));
+    // With threads, one untimed pass warms every thread up too.
+    if (threadPool) await runPipeline([{ name: "warm-up", lines: calls.lines }], { concurrency, audit });
 
-  const steps: LoadStep[] = [];
-  for (let i = 0; i < specs.length; i++) {
-    const spec = specs[i]!;
-    const rate = spec.segments.map((s) => s.ratePerSec.toFixed(1)).join(" → ");
-    log(`  ${spec.name}: ${schedules[i]!.length.toLocaleString("en-US")} arrivals at ${rate} calls/s`);
-    steps.push(await runStep(spec, schedules[i]!, pool, batch, concurrency, queueCapacity));
+    const steps: LoadStep[] = [];
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i]!;
+      const rate = spec.segments.map((s) => s.ratePerSec.toFixed(1)).join(" → ");
+      log(`  ${spec.name}: ${schedules[i]!.length.toLocaleString("en-US")} arrivals at ${rate} calls/s`);
+      steps.push(await runStep(spec, schedules[i]!, calls, batch, { audit, concurrency, queueCapacity }));
+    }
+    return {
+      productionPerSec: PRODUCTION_CALLS_PER_SEC,
+      threads,
+      concurrency,
+      queueCapacity,
+      steps,
+      ok: steps.every((s) => s.conservation.ok && s.sameVerdictsAsBatch),
+    };
+  } finally {
+    await threadPool?.close();
   }
-  return {
-    productionPerSec: PRODUCTION_CALLS_PER_SEC,
-    concurrency,
-    queueCapacity,
-    steps,
-    ok: steps.every((s) => s.conservation.ok && s.sameVerdictsAsBatch),
-  };
 }
