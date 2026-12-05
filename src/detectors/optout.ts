@@ -169,11 +169,23 @@ function timeRequest(view: TurnView, i: number): number {
 const PRODUCTS = new Set(["card", "loan", "plan", "scheme", "policy", "topup", "top", "insurance", "rate", "emi", "account", "product"]);
 const SELLING = new Set([
   "consider", "special", "new", "naya", "nayi", "zero", "free", "lowest", "lower", "low", "kam", "best", "exclusive",
-  "instant", "cheaper", "attractive", "limited",
+  "instant", "cheaper", "attractive", "limited", "festive",
 ]);
+/** Offering to send a product's details: "shall I send you details of our personal loan", "loan ki details bhej doon". */
+const DETAILS = new Set(["details", "detail"]);
+const SEND = new Set(["send", "sending", "bhej", "bhejo", "bhejun", "bhejoon"]);
+const YOURS = new Set(["your", "ur", "aapke", "aapka", "aapki"]);
 
 /** A product named with a selling cue within 3 words either side: "our new zero-fee credit card", "a plan you should consider". */
 function productPitch(view: TurnView, i: number): Match | null {
+  if (DETAILS.has(view.tokens[i]!.w)) {
+    const product = Math.max(within(view, i, 4, PRODUCTS), withinBefore(view, i, 4, PRODUCTS));
+    const send = Math.max(within(view, i, 6, SEND), withinBefore(view, i, 6, SEND));
+    // "details of your loan" is about the customer's own account, not a sale.
+    const own = product >= 0 && (isWord(view, product - 1, YOURS) || isWord(view, product - 2, YOURS));
+    if (product >= 0 && send >= 0 && !own) return { from: Math.min(i, product, send), to: Math.max(i, product, send), tags: ["pitch"] };
+    return null;
+  }
   if (!PRODUCTS.has(view.tokens[i]!.w)) return null;
   const before = withinBefore(view, i, 3, SELLING);
   if (before >= 0) return { from: before, to: i, tags: ["pitch"] };
