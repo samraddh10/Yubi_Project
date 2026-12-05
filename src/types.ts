@@ -126,7 +126,7 @@ export type Verdict = z.infer<typeof VerdictSchema>;
 export const LABEL_KINDS = ["clean", "single", "multi", "near_miss"] as const;
 export const LabelSchema = z.object({
   callId: z.string().min(1),
-  family: z.enum(["A", "B", "C"]),
+  family: z.enum(["A", "B", "C", "D"]),
   kind: z.enum(LABEL_KINDS),
   violations: z.array(z.object({ policyId: PolicyIdSchema, turnIndex: turnIndex.nullable() })),
   nearMissOf: z.array(PolicyIdSchema),
