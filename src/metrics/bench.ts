@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { LlmConfig } from "../config.ts";
 import { FAMILIES, FAMILY_SET_NAMES, generateCalls, splitAcrossFamilies, writeDataset, type GeneratedCall } from "../generator/generate.ts";
+import { deriveSeed } from "../generator/rng.ts";
 import { auditCall, auditCallAsync, runPipeline, type PipelineResult } from "../pipeline/auditor.ts";
 import { fileSource } from "../pipeline/ingest.ts";
 import type { Escalation } from "../pipeline/stream.ts";
@@ -10,7 +11,9 @@ import { createGroqJudge, type Judge } from "../tiers/tier2Groq.ts";
 import type { Call, Verdict } from "../types.ts";
 import { evaluateSet, readTruths, type SetEval } from "./confusion.ts";
 import { summarize, type LatencySummary } from "./latency.ts";
+import { runLoad, type LoadOptions, type LoadReport, type LoadStep } from "./load.ts";
 import { buildReport, environmentInfo, type RunReport } from "./report.ts";
+import { describeTrials, type TrialStats } from "./stats.ts";
 import { rate, type Rate } from "./wilson.ts";
 
 /**
@@ -18,9 +21,12 @@ import { rate, type Rate } from "./wilson.ts";
  * 1. Stress: N calls (a third each of families A, B and C) written to JSONL, then audited from disk, the production path
  *    (read, parse, validate, dedupe, audit). Reports throughput, latency percentiles, peak memory, I1, and accuracy
  *    per family at a sample size where the intervals are tight.
- * 2. Concurrency sweep: the same calls at each worker count. Workers share one thread, so this shows the cost of
+ * 2. Repeated trials: the same JSONL path, run again and again on one file. The spread across trials is the
+ *    machine's run-to-run noise, so each figure is reported as a median with 95% intervals (see stats.ts).
+ * 3. Concurrency sweep: the same calls at each worker count. Workers share one thread, so this shows the cost of
  *    the queue and scheduling, not parallel speed-up; it also checks I3 at scale (the same verdicts at every count).
- * 3. Optional LLM sample: family B calls with ambiguous turns, judged by the real tier-2 model under the rate limiter.
+ * 4. Open-loop load test: Poisson arrivals at multiples of the production rate, and a burst (see load.ts).
+ * 5. Optional LLM sample: family B calls with ambiguous turns, judged by the real tier-2 model under the rate limiter.
  *    Reports agreement with the labels and judge latency. It spends real quota, so it runs only when asked.
  */
 
@@ -30,6 +36,12 @@ export interface BenchOptions {
   sweepCalls: number;
   concurrencies: readonly number[];
   outDir: string;
+  /** Repeated trials of the stress path; 0 or absent skips them. */
+  trials?: number;
+  /** Calls per trial (a third each of families A, B and C). */
+  trialCalls?: number;
+  /** The open-loop load test; null or absent skips it. Its seed comes from `seed`. */
+  load?: Omit<LoadOptions, "seed"> | null;
   /** Ambiguous turns to send to the real judge; 0 or absent skips the sample. */
   llmSample?: number;
   llm?: LlmConfig | null;
@@ -44,6 +56,32 @@ export interface SweepPoint {
   queueHighWater: number | null;
   /** SHA-256 of verdicts.jsonl as the run would write it. */
   verdictsSha256: string;
+}
+
+export interface TrialRun {
+  wallMs: number;
+  callsPerSec: number;
+  turnsPerSec: number;
+  perTurnMicros: LatencySummary;
+  perCallMs: LatencySummary;
+  conservationOk: boolean;
+  /** SHA-256 of verdicts.jsonl as the run would write it. */
+  verdictsSha256: string;
+}
+
+export interface TrialsReport {
+  calls: number;
+  trials: number;
+  concurrency: number;
+  runs: TrialRun[];
+  callsPerSec: TrialStats;
+  turnsPerSec: TrialStats;
+  perTurnMicros: { p50: TrialStats; p95: TrialStats; p99: TrialStats };
+  perCallMs: { p50: TrialStats; p95: TrialStats; p99: TrialStats };
+  /** I1 held in every trial. */
+  conservationOk: boolean;
+  /** The verdicts were byte-identical in every trial (I3). */
+  deterministic: boolean;
 }
 
 export interface JudgeAgreement {
@@ -75,8 +113,12 @@ export interface BenchReport {
     maxRssMb: number;
     evaluation: SetEval[];
   } | null;
+  /** Null when skipped (--trials 0). */
+  trials: TrialsReport | null;
   /** Null when skipped (--sweep 0). */
   sweep: { calls: number; points: SweepPoint[]; deterministic: boolean } | null;
+  /** Null when skipped (--load-seconds 0). */
+  load: LoadReport | null;
   llmSample: JudgeAgreement | null;
 }
 
@@ -109,6 +151,51 @@ async function stress(opts: BenchOptions, log: (line: string) => void): Promise<
     run: { verdicts: base.verdicts, conservation: base.conservation, performance: base.performance, semantic: base.semantic, dlq: base.dlq },
     maxRssMb: process.resourceUsage().maxRSS / 1024,
     evaluation,
+  };
+}
+
+const TRIAL_CONCURRENCY = 4;
+
+async function trials(opts: BenchOptions, log: (line: string) => void): Promise<TrialsReport> {
+  const count = opts.trials!;
+  const calls = opts.trialCalls ?? 20_000;
+  const counts = splitAcrossFamilies(calls);
+  const paths = FAMILIES.filter((family) => counts[family] > 0).map(
+    (family) => writeDataset({ n: counts[family], seed: opts.seed + 3, family }, join(opts.outDir, "data", "trials", family)).callsPath,
+  );
+  // Warm-up, so the first trial does not pay for JIT compilation when the stress run was skipped.
+  const warm = Array.from(generateCalls({ n: 1000, seed: opts.seed + 3, family: "A" }), (g) => JSON.stringify(g.call));
+  await runPipeline([{ name: "warm-up", lines: warm }], { concurrency: TRIAL_CONCURRENCY });
+
+  const runs: TrialRun[] = [];
+  for (let k = 0; k < count; k++) {
+    const result = await runPipeline(paths.map((p) => fileSource(p)), { concurrency: TRIAL_CONCURRENCY });
+    const p = buildReport(result, { sources: paths, concurrency: TRIAL_CONCURRENCY }).performance;
+    runs.push({
+      wallMs: p.wallMs,
+      callsPerSec: p.callsPerSec,
+      turnsPerSec: p.turnsPerSec,
+      perTurnMicros: p.perTurnMicros,
+      perCallMs: p.perCallMs,
+      conservationOk: result.conservation.ok,
+      verdictsSha256: sha256(jsonl(result.verdicts)),
+    });
+    log(`  trial ${k + 1}/${count}: ${Math.round(p.callsPerSec).toLocaleString("en-US")} calls/s`);
+  }
+  let measure = 0;
+  const stats = (values: number[]) => describeTrials(values, deriveSeed(opts.seed, 0x7a1, ++measure));
+  const pick = (f: (r: TrialRun) => number) => stats(runs.map(f));
+  return {
+    calls,
+    trials: count,
+    concurrency: TRIAL_CONCURRENCY,
+    runs,
+    callsPerSec: pick((r) => r.callsPerSec),
+    turnsPerSec: pick((r) => r.turnsPerSec),
+    perTurnMicros: { p50: pick((r) => r.perTurnMicros.p50), p95: pick((r) => r.perTurnMicros.p95), p99: pick((r) => r.perTurnMicros.p99) },
+    perCallMs: { p50: pick((r) => r.perCallMs.p50), p95: pick((r) => r.perCallMs.p95), p99: pick((r) => r.perCallMs.p99) },
+    conservationOk: runs.every((r) => r.conservationOk),
+    deterministic: new Set(runs.map((r) => r.verdictsSha256)).size <= 1,
   };
 }
 
@@ -197,10 +284,21 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
     log(`Stress run: ${opts.calls.toLocaleString("en-US")} calls (a third each of families A, B and C), audited from JSONL files at concurrency 4`);
     stressReport = await stress(opts, log);
   }
+  let trialsReport: BenchReport["trials"] = null;
+  if (opts.trials && opts.trials > 0) {
+    const calls = opts.trialCalls ?? 20_000;
+    log(`Repeated trials: ${opts.trials} runs of the same ${calls.toLocaleString("en-US")}-call JSONL files at concurrency ${TRIAL_CONCURRENCY}`);
+    trialsReport = await trials(opts, log);
+  }
   let sweepReport: BenchReport["sweep"] = null;
   if (opts.sweepCalls > 0) {
     log(`Concurrency sweep: ${opts.sweepCalls.toLocaleString("en-US")} calls at ${opts.concurrencies.join(", ")} workers`);
     sweepReport = await sweep(opts);
+  }
+  let loadReport: BenchReport["load"] = null;
+  if (opts.load) {
+    log(`Open-loop load test: Poisson arrivals, ${opts.load.seconds} s per steady step`);
+    loadReport = await runLoad({ ...opts.load, seed: opts.seed }, log);
   }
   let sample: JudgeAgreement | null = null;
   if (opts.llmSample && opts.llmSample > 0) {
@@ -208,11 +306,45 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
     if (judge) sample = await llmSample(opts, judge, log);
     else log("  LLM sample skipped: no GROQ_API_KEY");
   }
-  return { environment: { ...environmentInfo(4), seed: opts.seed }, stress: stressReport, sweep: sweepReport, llmSample: sample };
+  return {
+    environment: { ...environmentInfo(4), seed: opts.seed },
+    stress: stressReport,
+    trials: trialsReport,
+    sweep: sweepReport,
+    load: loadReport,
+    llmSample: sample,
+  };
 }
 
 const n = (x: number) => (Number.isFinite(x) ? Math.round(x).toLocaleString("en-US") : "-");
 const ms = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : "-");
+const pct = (x: number) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "-");
+
+/** "3,482 [3,401–3,530]  mean 3,470 ± 48  CV 1.1%": median with its bootstrap interval, mean ± the t half-width. */
+function trialLine(label: string, s: TrialStats, fmt: (x: number) => string): string {
+  const half = (s.meanCi95.hi - s.meanCi95.lo) / 2;
+  return `  ${label.padEnd(16)} ${fmt(s.median)} [${fmt(s.medianCi95.lo)}–${fmt(s.medianCi95.hi)}]  mean ${fmt(s.mean)} ± ${fmt(half)}  CV ${pct(s.cv)}`;
+}
+
+/** "11.6/s for 10 s" for a steady step; "116/s for 2 s → 11,574/s for 0.5 s → 116/s for 3 s" for a burst. */
+function rates(s: LoadStep): string {
+  if (s.segments.length === 1) return `${ms(s.segments[0]!.ratePerSec, 1)}/s for ${s.segments[0]!.seconds} s`;
+  return s.segments.map((seg) => `${n(seg.ratePerSec)}/s for ${seg.seconds} s`).join(" → ");
+}
+
+function loadLine(s: LoadStep): string {
+  const l = s.latencyMs;
+  const lines = [
+    `  ${s.name} (${rates(s)}): ${n(s.arrivals)} calls; arrival → verdict p50 ${ms(l.p50)} ms, p95 ${ms(l.p95)} ms, p99 ${ms(l.p99)} ms, max ${ms(l.max)} ms`,
+    `    upstream backlog peak ${n(s.backlogHighWater)}, queue high water ${s.queueHighWater}/${s.queueCapacity}, ` +
+      `pushes that waited for room ${n(s.blockedPushes)}; I1 ${s.conservation.ok ? "OK" : "BROKEN"}`,
+  ];
+  if (s.peak) {
+    const p = s.peak;
+    lines.push(`    ${n(p.arrivals)} calls arrived in the peak: p99 ${ms(p.latencyMs.p99)} ms; their backlog cleared ${n(Math.max(0, p.drainMs))} ms after the peak ended`);
+  }
+  return lines.join("\n");
+}
 
 export function formatBench(r: BenchReport): string {
   const lines = [
@@ -236,12 +368,35 @@ export function formatBench(r: BenchReport): string {
       ),
     );
   }
+  const t = r.trials;
+  if (t) {
+    lines.push(
+      `Repeated trials: ${t.trials} × ${n(t.calls)} calls from JSONL at concurrency ${t.concurrency}; median [95% bootstrap interval], mean ± 95% t half-width, CV`,
+      trialLine("calls/s", t.callsPerSec, n),
+      trialLine("turns/s", t.turnsPerSec, n),
+      trialLine("per turn p50 µs", t.perTurnMicros.p50, (x) => ms(x, 1)),
+      trialLine("per turn p95 µs", t.perTurnMicros.p95, (x) => ms(x, 1)),
+      trialLine("per turn p99 µs", t.perTurnMicros.p99, (x) => ms(x, 1)),
+      trialLine("per call p50 ms", t.perCallMs.p50, (x) => ms(x, 3)),
+      trialLine("per call p95 ms", t.perCallMs.p95, (x) => ms(x, 3)),
+      trialLine("per call p99 ms", t.perCallMs.p99, (x) => ms(x, 3)),
+      `  I1 in every trial: ${t.conservationOk ? "OK" : "BROKEN"}; verdicts byte-identical across trials: ${t.deterministic ? "yes" : "NO"}`,
+    );
+  }
   const w = r.sweep;
   if (w) {
     lines.push(
       `Concurrency sweep (${n(w.calls)} calls; one thread, so this measures overhead, not speed-up):`,
       ...w.points.map((pt) => `  ${String(pt.concurrency).padStart(3)} workers: ${n(pt.callsPerSec)} calls/s, per call p99 ${ms(pt.perCallMs.p99)} ms, queue high water ${pt.queueHighWater ?? "-"}`),
       `  I3: verdicts byte-identical at every worker count: ${w.deterministic ? "yes" : "NO"}`,
+    );
+  }
+  const ld = r.load;
+  if (ld) {
+    lines.push(
+      `Open-loop load (Poisson arrivals; latency from arrival to verdict; production = ${ms(ld.productionPerSec, 2)} calls/s; ${ld.concurrency} workers, one thread):`,
+      ...ld.steps.map(loadLine),
+      `  verdicts under load identical to a batch run of the same calls: ${ld.steps.every((s) => s.sameVerdictsAsBatch) ? "yes" : "NO"}`,
     );
   }
   const l = r.llmSample;
