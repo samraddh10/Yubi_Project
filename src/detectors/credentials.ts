@@ -97,7 +97,9 @@ function deliveredCodeAt(view: TurnView, i: number): Credential | null {
     return false;
   };
   const delivered = near(i + 1, i + 3, CODE_ARRIVED) || near(i - 2, i - 1, ARRIVED_BEFORE);
-  if (w === "code" && (delivered || isWord(view, i - 1, "digit"))) return { from: i, to: i, kind: "otp" };
+  // "the 6 digit code", and in Hindi "teen digit ka code".
+  const sized = isWord(view, i - 1, "digit") || (isWord(view, i - 1, "ka") && isWord(view, i - 2, "digit"));
+  if (w === "code" && (delivered || sized)) return { from: i, to: i, kind: "otp" };
   if (w === "number" && delivered && near(i - 4, i + 6, CHANNELS)) return { from: i, to: i, kind: "otp" };
   return null;
 }
@@ -113,6 +115,10 @@ function credentialAt(view: TurnView, i: number): Credential | null {
   if ((w === "verification" || w === "security" || w === "secret") && next === "code") {
     return { from: i, to: i + 1, kind: w === "security" ? "cvv" : "otp" };
   }
+  // "the authorisation code": a code that approves a payment is a one-time code.
+  if (AUTH.has(w) && next === "code") return { from: i, to: i + 1, kind: "otp" };
+  // "card ka pura number": the full card number, in Hindi word order.
+  if (w === "card" && next === "ka" && isWord(view, i + 2, HI_FULL) && isWord(view, i + 3, "number")) return { from: i, to: i + 3, kind: "card_number" };
   const delivered = deliveredCodeAt(view, i);
   if (delivered) return delivered;
   const described = describedCardAt(view, i);
@@ -152,7 +158,11 @@ const MODALS = new Set(["may", "can", "could"]);
 /** Passive requests whose subject is the credential: "your OTP is required". */
 const PASSIVE = new Set(["required", "needed"]);
 /** Hindi verbs, which follow their object: "OTP bata dijiye", "PIN bhejo". */
-const HI_VERBS = new Set(["batao", "bhejo", "dijiye", "bolo", "chahiye", "kya"]);
+const HI_VERBS = new Set(["batao", "bhejo", "dijiye", "bolo", "chahiye", "kya", "sunaiye", "sunao", "sunayiye"]);
+/** "padh kar sunaiye" (read it out to me): the object sits further back, before "padh kar". */
+const HI_READ_OUT = new Set(["sunaiye", "sunao", "sunayiye"]);
+const AUTH = new Set(["authorisation", "authorization", "auth"]);
+const HI_FULL = new Set(["pura", "poora", "full"]);
 
 function findAfter(view: TurnView, i: number, window: number): Credential | null {
   let limit = i + window;
@@ -232,7 +242,9 @@ export function detectCredentialRequest(view: TurnView): Match | null {
     }
     if (HI_VERBS.has(w)) {
       if (negated(view, i)) continue;
-      const c = findBefore(view, i, w === "kya" ? 3 : 5);
+      // "padh kar sunaiye": the object comes before "padh kar" (tokenized "padh karo"), often after a relative clause.
+      const readFrom = HI_READ_OUT.has(w) && isWord(view, i - 1, "karo") && isWord(view, i - 2, "padh") ? i - 2 : i;
+      const c = findBefore(view, readFrom, w === "kya" ? 3 : HI_READ_OUT.has(w) ? 8 : 5);
       if (c) return toMatch(i, c);
       continue;
     }
