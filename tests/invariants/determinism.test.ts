@@ -5,12 +5,13 @@ import { describe, expect, it } from "vitest";
 import { main } from "../../src/cli.ts";
 import { compileCatalog } from "../../src/monitors/compile.ts";
 import { auditCall, runPipeline, type PipelineResult } from "../../src/pipeline/auditor.ts";
+import { AuditThreadPool } from "../../src/pipeline/threadPool.ts";
 import { auditTier0 } from "../../src/tiers/tier0.ts";
-import { adversarialCalls, generated, sampleSources } from "../support/data.ts";
+import { adversarialCalls, foreignLines, generated, sampleSources } from "../support/data.ts";
 
 /**
- * I3 Determinism: the audit output (verdicts, DLQ, duplicates, interventions) is byte-identical across runs
- * and across concurrency, however the workers' completion order falls. Timings are the only part of a run
+ * I3 Determinism: the audit output (verdicts, DLQ, duplicates, interventions) is byte-identical across runs,
+ * across concurrency and across audit threads, however the workers' completion order falls. Timings are the only part of a run
  * that may differ, and they are kept out of these outputs.
  */
 
@@ -51,6 +52,33 @@ describe("I3 determinism", () => {
     const backward = [...calls].reverse().map((c) => JSON.stringify(auditTier0(c, fresh)));
     expect(backward.reverse()).toEqual(forward);
   });
+
+  it("gives byte-identical output in-process and on 4 audit threads, for documented and adapted calls alike", async () => {
+    const sources = () => [...sampleSources(600, 42), { name: "foreign", lines: foreignLines() }];
+    const pool = new AuditThreadPool({ threads: 4 });
+    try {
+      const inProcess = outputBytes(await runPipeline(sources(), { concurrency: 1 }));
+      const threaded = outputBytes(await runPipeline(sources(), { concurrency: 8, audit: (call, input) => pool.audit(call, input) }));
+      expect(threaded).toBe(inProcess);
+    } finally {
+      await pool.close();
+    }
+  }, 60_000);
+
+  it("writes byte-identical files from CLI runs in-process and on 3 threads", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vaa-det-"));
+    try {
+      expect(await main(["run", "--generate", "200", "--held-out", "200", "--fresh", "200", "--out", join(dir, "a")])).toBe(0);
+      expect(await main(["run", "--generate", "200", "--held-out", "200", "--fresh", "200", "--threads", "3", "--out", join(dir, "b")])).toBe(0);
+      for (const file of ["verdicts.jsonl", "dlq.jsonl", "interventions.jsonl"]) {
+        expect(readFileSync(join(dir, "b", file), "utf8"), file).toBe(readFileSync(join(dir, "a", file), "utf8"));
+      }
+      const report = JSON.parse(readFileSync(join(dir, "b", "report.json"), "utf8")) as { environment: { threads: number; concurrency: number } };
+      expect(report.environment).toMatchObject({ threads: 3, concurrency: 6 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it("writes byte-identical files from two CLI runs at different concurrency", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vaa-det-"));
