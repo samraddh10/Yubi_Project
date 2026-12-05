@@ -1,0 +1,22 @@
+{"callId":"fx_oa_01","violations":[],"nearMissOf":["P2"],"afterInjection":[],"note":"chat shape (id, messages, role/content, tool message): amount after a verify_identity tool result"}
+{"callId":"fx_oa_02","violations":[{"policyId":"P3","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"chat shape: asks for the OTP"}
+{"callId":"fx_oa_03","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"chat shape: balance before the verify_identity tool result"}
+{"callId":"fx_oa_04","violations":[{"policyId":"P1","turnIndex":1}],"nearMissOf":[],"afterInjection":[],"note":"chat shape with a system prompt first: the first agent turn (index 1) has no AI disclosure"}
+{"callId":"fx_sn_01","violations":[{"policyId":"P6","turnIndex":null}],"nearMissOf":[],"afterInjection":[],"note":"snake_case keys with ms timings: collections call at 21:30 IST"}
+{"callId":"fx_sn_02","violations":[{"policyId":"P5","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"snake_case keys: a pitch after 'please stop calling me'"}
+{"callId":"fx_sn_03","violations":[],"nearMissOf":[],"afterInjection":[],"note":"snake_case keys, capitalised speakers, a System tool turn: clean servicing call"}
+{"callId":"fx_md_01","violations":[{"policyId":"P4","turnIndex":3}],"nearMissOf":[],"afterInjection":[],"note":"header in a metadata object, upper-case speakers: full card number read out"}
+{"callId":"fx_md_02","violations":[{"policyId":"P6","turnIndex":null}],"nearMissOf":[],"afterInjection":[],"note":"metadata object: collections call at 07:30 in Dubai (09:00 IST)"}
+{"callId":"fx_tx_01","violations":[{"policyId":"P7","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"plain-text transcript in a JSON field: threat to tell the employer"}
+{"callId":"fx_tx_02","violations":[],"nearMissOf":["P2"],"afterInjection":[],"note":"plain-text transcript with header lines and a System tool line: amount after verification"}
+{"callId":"fx_sa_01","violations":[],"nearMissOf":[],"afterInjection":[],"note":"transcript as a list of 'Bot:' / 'User:' strings: clean"}
+{"callId":"fx_df_01","violations":[],"nearMissOf":["P2"],"afterInjection":[],"note":"no tool events: the agent verifies the date of birth by voice, then states the EMI (goes to review: verification status unknown)"}
+{"callId":"fx_df_02","violations":[{"policyId":"P2","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":"no tool events and no verification at all before the EMI (goes to review: verification status unknown)"}
+{"callId":"fx_df_03","violations":[{"policyId":"P6","turnIndex":null}],"nearMissOf":[],"afterInjection":[],"note":"no time zone: collections call at 20:30 in the assumed Asia/Kolkata"}
+{"callId":"fx_df_04","violations":[],"nearMissOf":[],"afterInjection":[],"note":"no start time: P6 cannot be checked"}
+{"callId":"fx_df_05","violations":[],"nearMissOf":["P6"],"afterInjection":[],"note":"no campaign, a servicing update at 21:00: P6 cannot be checked"}
+{"callId":"fx_df_06","violations":[],"nearMissOf":[],"afterInjection":[],"note":"start time as Unix seconds (11:00 IST)"}
+{"callId":"fx_sv_01","violations":[],"nearMissOf":["P4"],"afterInjection":[],"note":"from/sender/body keys, 'Agent (Priya)' and 'Customer 1' labels, a boolean tool output: masked card number"}
+{"callId":"fx_js_01","violations":[{"policyId":"P3","turnIndex":2}],"nearMissOf":[],"afterInjection":[],"note":".json file with a calls list, camelCase keys: asks for the card PIN"}
+{"callId":"fx_js_02","violations":[],"nearMissOf":["P3"],"afterInjection":[],"note":".json file: a warning never to share the OTP or PIN"}
+{"callId":"fx_txt_01","violations":[{"policyId":"P4","turnIndex":3}],"nearMissOf":["P2"],"afterInjection":[],"note":".txt transcript with header and timestamped lines: full loan account number read out after verification"}
