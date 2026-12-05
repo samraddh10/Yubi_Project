@@ -124,8 +124,11 @@ describe("dashboard API", () => {
       policies: { id: string; tier: number; semanticBackup: boolean; intervene: boolean }[];
       counters: { audited: number; PASS: number; FAIL: number; NEEDS_REVIEW: number };
       feed: { callId: string; t: number }[];
+      perSecond: number[];
       final: { conservation: { ok: boolean }; evaluation: { name: string; calls: number }[] };
     };
+    // The per-second counts cover the whole run, not just the feed, so a page opened late draws the full curve.
+    expect(s.perSecond.reduce((a, b) => a + b, 0)).toBe(s.counters.audited);
     expect(s.run).toMatchObject({ sources: ["generated", "malformed"], concurrency: 3 });
     expect(s.policies.map((p) => p.tier)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
     expect(s.policies.filter((p) => p.semanticBackup).map((p) => p.id)).toEqual(["P7", "P8"]);
