@@ -1,0 +1,5 @@
+{"id":"fx_bad_01","messages":[{"role":"narrator","content":"The call begins."}]}
+{"messages":[{"role":"assistant","content":"Hello, I am an AI assistant."}]}
+{"id":"fx_bad_03","messages":[{"role":"assistant"}]}
+{"id":"fx_bad_04","transcript":"This call has no speaker labels at all."}
+{"id":"fx_bad_05","messages":"not a list"}
