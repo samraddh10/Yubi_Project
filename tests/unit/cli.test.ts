@@ -124,6 +124,39 @@ describe("generate command", () => {
   });
 });
 
+describe("bench command", () => {
+  it("writes trials and the load test to bench.json", async () => {
+    const out = mkdtempSync(join(tmpdir(), "vaa-cli-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const args = ["bench", "--calls", "0", "--trials", "2", "--trial-calls", "60", "--sweep", "0", "--load", "50,100", "--load-seconds", "1", "--burst", "0", "--out", out];
+      expect(await main(args)).toBe(0);
+      const report = JSON.parse(readFileSync(join(out, "bench.json"), "utf8")) as {
+        stress: unknown;
+        trials: { trials: number; calls: number; callsPerSec: { n: number } };
+        load: { ok: boolean; steps: { name: string; segments: { seconds: number }[] }[] };
+      };
+      expect(report.stress).toBeNull();
+      expect([report.trials.trials, report.trials.calls, report.trials.callsPerSec.n]).toEqual([2, 60, 2]);
+      expect(report.load.ok).toBe(true);
+      expect(report.load.steps.map((s) => s.name)).toEqual(["50× production", "100× production"]);
+      expect(report.load.steps.every((s) => s.segments[0]!.seconds === 1)).toBe(true);
+    } finally {
+      log.mockRestore();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects bad trial and load flags before running anything", async () => {
+    await expect(main(["bench", "--trials", "-1"])).rejects.toThrow(/--trials must be an integer from 0 to 100/);
+    await expect(main(["bench", "--trial-calls", "0"])).rejects.toThrow(/--trial-calls must be an integer from 1/);
+    await expect(main(["bench", "--load", "10,abc"])).rejects.toThrow(/--load must be a comma-separated list of integers from 1 to 100000/);
+    await expect(main(["bench", "--load-seconds", "1.5"])).rejects.toThrow(/--load-seconds must be an integer/);
+    await expect(main(["bench", "--burst", "-5"])).rejects.toThrow(/--burst must be an integer from 0/);
+    await expect(main(["bench", "--concurrency", "0,2"])).rejects.toThrow(/--concurrency must be a comma-separated list of integers from 1 to 256/);
+  });
+});
+
 describe("intFlag", () => {
   it("uses the default when the flag is absent and checks the range otherwise", () => {
     expect(intFlag({}, "n", 5, 1, 10)).toBe(5);
