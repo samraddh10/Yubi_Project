@@ -47,6 +47,20 @@ describe("runLoad", () => {
     expect(burst.latencyMs.max).toBeGreaterThan(r.steps[0]!.latencyMs.p50);
   }, 30_000);
 
+  it("runs on audit threads with the same arrivals and the same verdicts", async () => {
+    const opts = { multiples: [100], seconds: 0.4, seed: 2 };
+    const one = await runLoad(opts);
+    const two = await runLoad({ ...opts, threads: 2 });
+    expect(two.threads).toBe(2);
+    expect(two.concurrency).toBe(4);
+    expect(two.ok).toBe(true);
+    const step = two.steps[0]!;
+    expect(step.name).toBe("100× production on 2 threads");
+    expect(step.arrivals).toBe(one.steps[0]!.arrivals);
+    expect(step.sameVerdictsAsBatch).toBe(true);
+    expect(step.latencyMs.n).toBe(step.arrivals);
+  }, 60_000);
+
   it("skips the burst when it is not asked for", async () => {
     const r = await runLoad({ multiples: [50], seconds: 0.3, seed: 1 });
     expect(r.steps).toHaveLength(1);
