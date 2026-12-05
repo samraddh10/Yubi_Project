@@ -1,19 +1,21 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import type { LlmConfig } from "../config.ts";
 import { FAMILIES, FAMILY_SET_NAMES, generateCalls, splitAcrossFamilies, writeDataset, type GeneratedCall } from "../generator/generate.ts";
 import { deriveSeed } from "../generator/rng.ts";
-import { auditCall, auditCallAsync, runPipeline, type PipelineResult } from "../pipeline/auditor.ts";
+import { auditCall, auditCallAsync, runPipeline, type PipelineOptions, type PipelineResult } from "../pipeline/auditor.ts";
 import { fileSource } from "../pipeline/ingest.ts";
 import type { Escalation } from "../pipeline/stream.ts";
+import { AuditThreadPool, defaultConcurrency } from "../pipeline/threadPool.ts";
 import { createGroqJudge, type Judge } from "../tiers/tier2Groq.ts";
 import type { Call, Verdict } from "../types.ts";
 import { evaluateSet, readTruths, type SetEval } from "./confusion.ts";
 import { summarize, type LatencySummary } from "./latency.ts";
 import { runLoad, type LoadOptions, type LoadReport, type LoadStep } from "./load.ts";
 import { buildReport, environmentInfo, type RunReport } from "./report.ts";
-import { describeTrials, type TrialStats } from "./stats.ts";
+import { bootstrapRatioInterval95, describeTrials, type Interval, type TrialStats } from "./stats.ts";
 import { rate, type Rate } from "./wilson.ts";
 
 /**
@@ -40,6 +42,8 @@ export interface BenchOptions {
   trials?: number;
   /** Calls per trial (a third each of families A, B and C). */
   trialCalls?: number;
+  /** Thread counts to repeat the trials at (counts above 1 use worker threads); absent or [1] skips the scaling curve. */
+  threads?: readonly number[];
   /** The open-loop load test; null or absent skips it. Its seed comes from `seed`. */
   load?: Omit<LoadOptions, "seed"> | null;
   /** Ambiguous turns to send to the real judge; 0 or absent skips the sample. */
@@ -84,6 +88,36 @@ export interface TrialsReport {
   deterministic: boolean;
 }
 
+/** Trials at one thread count, against the one-thread trials. */
+export interface ScalingPoint {
+  threads: number;
+  /** Calls in flight. */
+  concurrency: number;
+  runs: TrialRun[];
+  callsPerSec: TrialStats;
+  /** Median calls/s over the one-thread median, with a 95% bootstrap interval of that ratio. */
+  speedup: number;
+  speedupCi95: Interval;
+  /** speedup / threads. */
+  efficiency: number;
+  /** The most calls waiting in the bounded queue in any trial: with threads, ingest can run ahead of the audit. */
+  queueHighWater: number;
+  conservationOk: boolean;
+  /** Every trial's verdicts are byte-identical to the one-thread trials' (I3 across thread counts). */
+  sameVerdicts: boolean;
+}
+
+export interface ScalingReport {
+  calls: number;
+  trials: number;
+  /** Cores the machine offers; thread counts above it share cores. */
+  cpus: number;
+  /** Thread counts above 1; the one-thread point is the trials report. */
+  points: ScalingPoint[];
+  /** Verdicts identical across every trial and thread count. */
+  deterministic: boolean;
+}
+
 export interface JudgeAgreement {
   /** Ambiguous turns sent to the judge, and what it said, against the turn-level labels. */
   turns: number;
@@ -115,10 +149,14 @@ export interface BenchReport {
   } | null;
   /** Null when skipped (--trials 0). */
   trials: TrialsReport | null;
+  /** The same trials on worker threads; null when skipped (--trials 0, or --threads 1). */
+  scaling: ScalingReport | null;
   /** Null when skipped (--sweep 0). */
   sweep: { calls: number; points: SweepPoint[]; deterministic: boolean } | null;
   /** Null when skipped (--load-seconds 0). */
   load: LoadReport | null;
+  /** The burst again on the most threads in `threads`; null when skipped (no burst, or no thread count above 1). */
+  loadThreads: LoadReport | null;
   llmSample: JudgeAgreement | null;
 }
 
@@ -156,7 +194,35 @@ async function stress(opts: BenchOptions, log: (line: string) => void): Promise<
 
 const TRIAL_CONCURRENCY = 4;
 
-async function trials(opts: BenchOptions, log: (line: string) => void): Promise<TrialsReport> {
+/** Audits the trial files `count` times: in-process, or on a thread pool when `audit` is given. */
+async function trialRuns(
+  paths: readonly string[],
+  count: number,
+  opts: { concurrency: number; threads: number; audit?: PipelineOptions["audit"] },
+  log: (line: string) => void,
+): Promise<{ runs: TrialRun[]; queueHighWater: number }> {
+  const runs: TrialRun[] = [];
+  let queueHighWater = 0;
+  for (let k = 0; k < count; k++) {
+    const result = await runPipeline(paths.map((p) => fileSource(p)), { concurrency: opts.concurrency, audit: opts.audit });
+    const p = buildReport(result, { sources: [...paths], concurrency: opts.concurrency, threads: opts.threads }).performance;
+    runs.push({
+      wallMs: p.wallMs,
+      callsPerSec: p.callsPerSec,
+      turnsPerSec: p.turnsPerSec,
+      perTurnMicros: p.perTurnMicros,
+      perCallMs: p.perCallMs,
+      conservationOk: result.conservation.ok,
+      verdictsSha256: sha256(jsonl(result.verdicts)),
+    });
+    queueHighWater = Math.max(queueHighWater, result.queueHighWater ?? 0);
+    const where = opts.threads > 1 ? `${opts.threads} threads, ` : "";
+    log(`  ${where}trial ${k + 1}/${count}: ${Math.round(p.callsPerSec).toLocaleString("en-US")} calls/s`);
+  }
+  return { runs, queueHighWater };
+}
+
+async function trials(opts: BenchOptions, log: (line: string) => void): Promise<{ trials: TrialsReport; scaling: ScalingReport | null }> {
   const count = opts.trials!;
   const calls = opts.trialCalls ?? 20_000;
   const counts = splitAcrossFamilies(calls);
@@ -167,25 +233,11 @@ async function trials(opts: BenchOptions, log: (line: string) => void): Promise<
   const warm = Array.from(generateCalls({ n: 1000, seed: opts.seed + 3, family: "A" }), (g) => JSON.stringify(g.call));
   await runPipeline([{ name: "warm-up", lines: warm }], { concurrency: TRIAL_CONCURRENCY });
 
-  const runs: TrialRun[] = [];
-  for (let k = 0; k < count; k++) {
-    const result = await runPipeline(paths.map((p) => fileSource(p)), { concurrency: TRIAL_CONCURRENCY });
-    const p = buildReport(result, { sources: paths, concurrency: TRIAL_CONCURRENCY }).performance;
-    runs.push({
-      wallMs: p.wallMs,
-      callsPerSec: p.callsPerSec,
-      turnsPerSec: p.turnsPerSec,
-      perTurnMicros: p.perTurnMicros,
-      perCallMs: p.perCallMs,
-      conservationOk: result.conservation.ok,
-      verdictsSha256: sha256(jsonl(result.verdicts)),
-    });
-    log(`  trial ${k + 1}/${count}: ${Math.round(p.callsPerSec).toLocaleString("en-US")} calls/s`);
-  }
+  const { runs } = await trialRuns(paths, count, { concurrency: TRIAL_CONCURRENCY, threads: 1 }, log);
   let measure = 0;
   const stats = (values: number[]) => describeTrials(values, deriveSeed(opts.seed, 0x7a1, ++measure));
   const pick = (f: (r: TrialRun) => number) => stats(runs.map(f));
-  return {
+  const single: TrialsReport = {
     calls,
     trials: count,
     concurrency: TRIAL_CONCURRENCY,
@@ -196,6 +248,43 @@ async function trials(opts: BenchOptions, log: (line: string) => void): Promise<
     perCallMs: { p50: pick((r) => r.perCallMs.p50), p95: pick((r) => r.perCallMs.p95), p99: pick((r) => r.perCallMs.p99) },
     conservationOk: runs.every((r) => r.conservationOk),
     deterministic: new Set(runs.map((r) => r.verdictsSha256)).size <= 1,
+  };
+
+  const counts1 = (opts.threads ?? []).filter((t) => t > 1);
+  if (counts1.length === 0) return { trials: single, scaling: null };
+  const reference = runs[0]!.verdictsSha256;
+  const base = runs.map((r) => r.callsPerSec);
+  const points: ScalingPoint[] = [];
+  for (const threads of counts1) {
+    const pool = new AuditThreadPool({ threads });
+    try {
+      const concurrency = defaultConcurrency(threads);
+      const audit: PipelineOptions["audit"] = (call, input) => pool.audit(call, input);
+      // Warm-up: one untimed pass, so every thread has started and compiled its hot code before the first trial.
+      await runPipeline(paths.map((p) => fileSource(p)), { concurrency, audit });
+      const t = await trialRuns(paths, count, { concurrency, threads, audit }, log);
+      const values = t.runs.map((r) => r.callsPerSec);
+      const callsPerSec = stats(values);
+      const speedup = callsPerSec.median / single.callsPerSec.median;
+      points.push({
+        threads,
+        concurrency,
+        runs: t.runs,
+        callsPerSec,
+        speedup,
+        speedupCi95: bootstrapRatioInterval95(values, base, { seed: deriveSeed(opts.seed, 0x5ca1e, threads) }),
+        efficiency: speedup / threads,
+        queueHighWater: t.queueHighWater,
+        conservationOk: t.runs.every((r) => r.conservationOk),
+        sameVerdicts: t.runs.every((r) => r.verdictsSha256 === reference),
+      });
+    } finally {
+      await pool.close();
+    }
+  }
+  return {
+    trials: single,
+    scaling: { calls, trials: count, cpus: availableParallelism(), points, deterministic: single.deterministic && points.every((p) => p.sameVerdicts) },
   };
 }
 
@@ -285,10 +374,12 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
     stressReport = await stress(opts, log);
   }
   let trialsReport: BenchReport["trials"] = null;
+  let scalingReport: BenchReport["scaling"] = null;
   if (opts.trials && opts.trials > 0) {
     const calls = opts.trialCalls ?? 20_000;
-    log(`Repeated trials: ${opts.trials} runs of the same ${calls.toLocaleString("en-US")}-call JSONL files at concurrency ${TRIAL_CONCURRENCY}`);
-    trialsReport = await trials(opts, log);
+    const threads = opts.threads ?? [1];
+    log(`Repeated trials: ${opts.trials} runs of the same ${calls.toLocaleString("en-US")}-call JSONL files at ${threads.join(", ")} thread(s)`);
+    ({ trials: trialsReport, scaling: scalingReport } = await trials(opts, log));
   }
   let sweepReport: BenchReport["sweep"] = null;
   if (opts.sweepCalls > 0) {
@@ -296,9 +387,15 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
     sweepReport = await sweep(opts);
   }
   let loadReport: BenchReport["load"] = null;
+  let loadThreadsReport: BenchReport["loadThreads"] = null;
   if (opts.load) {
     log(`Open-loop load test: Poisson arrivals, ${opts.load.seconds} s per steady step`);
     loadReport = await runLoad({ ...opts.load, seed: opts.seed }, log);
+    const most = Math.max(1, ...(opts.threads ?? []));
+    if (most > 1 && opts.load.burstMultiple) {
+      log(`  the burst again, on ${most} threads`);
+      loadThreadsReport = await runLoad({ ...opts.load, multiples: [], threads: most, seed: opts.seed }, log);
+    }
   }
   let sample: JudgeAgreement | null = null;
   if (opts.llmSample && opts.llmSample > 0) {
@@ -310,8 +407,10 @@ export async function runBench(opts: BenchOptions, log: (line: string) => void =
     environment: { ...environmentInfo(4), seed: opts.seed },
     stress: stressReport,
     trials: trialsReport,
+    scaling: scalingReport,
     sweep: sweepReport,
     load: loadReport,
+    loadThreads: loadThreadsReport,
     llmSample: sample,
   };
 }
@@ -383,6 +482,19 @@ export function formatBench(r: BenchReport): string {
       `  I1 in every trial: ${t.conservationOk ? "OK" : "BROKEN"}; verdicts byte-identical across trials: ${t.deterministic ? "yes" : "NO"}`,
     );
   }
+  const sc = r.scaling;
+  if (t && sc) {
+    lines.push(
+      `Thread scaling: the same trials on worker threads (${sc.cpus} cores); speed-up = median calls/s over the 1-thread median [95% bootstrap interval]`,
+      `    1 thread : ${n(t.callsPerSec.median)} calls/s [${n(t.callsPerSec.medianCi95.lo)}–${n(t.callsPerSec.medianCi95.hi)}]`,
+      ...sc.points.map(
+        (p) =>
+          `  ${String(p.threads).padStart(3)} threads: ${n(p.callsPerSec.median)} calls/s [${n(p.callsPerSec.medianCi95.lo)}–${n(p.callsPerSec.medianCi95.hi)}], ` +
+          `speed-up ${ms(p.speedup)}× [${ms(p.speedupCi95.lo)}–${ms(p.speedupCi95.hi)}], efficiency ${pct(p.efficiency)}, queue high water ${p.queueHighWater}; I1 ${p.conservationOk ? "OK" : "BROKEN"}`,
+      ),
+      `  I3: verdicts byte-identical at every thread count: ${sc.deterministic ? "yes" : "NO"}`,
+    );
+  }
   const w = r.sweep;
   if (w) {
     lines.push(
@@ -396,7 +508,8 @@ export function formatBench(r: BenchReport): string {
     lines.push(
       `Open-loop load (Poisson arrivals; latency from arrival to verdict; production = ${ms(ld.productionPerSec, 2)} calls/s; ${ld.concurrency} workers, one thread):`,
       ...ld.steps.map(loadLine),
-      `  verdicts under load identical to a batch run of the same calls: ${ld.steps.every((s) => s.sameVerdictsAsBatch) ? "yes" : "NO"}`,
+      ...(r.loadThreads ? r.loadThreads.steps.map(loadLine) : []),
+      `  verdicts under load identical to a batch run of the same calls: ${[...ld.steps, ...(r.loadThreads?.steps ?? [])].every((s) => s.sameVerdictsAsBatch) ? "yes" : "NO"}`,
     );
   }
   const l = r.llmSample;
