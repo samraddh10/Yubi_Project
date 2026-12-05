@@ -34,6 +34,11 @@ export function sampleSources(n: number, seed = 42): Source[] {
   ];
 }
 
+/** The JSONL records in tests/fixtures/foreign/: calls in other formats, then the ones the adapter refuses. */
+export function foreignLines(): string[] {
+  return [...fixtureLines("foreign/calls.jsonl"), ...fixtureLines("foreign/refused.jsonl")].filter((l) => l.trim() !== "");
+}
+
 /** Non-blank lines across sources: what the ledger should count as ingested. Sources must hold arrays. */
 export function countRecords(sources: readonly Source[]): number {
   return sources.reduce((sum, s) => sum + (s.lines as string[]).filter((l) => l.trim() !== "").length, 0);
