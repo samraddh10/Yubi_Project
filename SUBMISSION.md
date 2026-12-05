@@ -6,7 +6,7 @@
 
 **GitHub Repository Link:** https://github.com/samraddh10/Yubi_Project
 
-**Target Commit Hash:** `8df4dddb59e105a1a754a2d935a66f9e29b49db7` (the next commit changes only this line)
+**Target Commit Hash:** `7dd01f1729d421874e1b38e0bd86b93a25a69c5a` (the next commit changes only this line)
 
 ## 1. Problem Definition
 A lender's AI voice agents make 100,000 calls a day under hard rules: disclose being an AI, verify identity before account details, never request credentials or read out full identifiers, honour opt-outs, call 08:00–19:00 customer-local time, never threaten or mislead. The auditor must flag breaches with evidence, stop critical ones mid-call, and never lose, double-audit or wrongly pass a call.
