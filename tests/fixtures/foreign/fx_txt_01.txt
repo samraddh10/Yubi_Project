@@ -1,0 +1,11 @@
+Call ID: fx_txt_01
+Started at: 2026-11-19T18:10:00+05:30
+Timezone: Asia/Kolkata
+Campaign: collections
+
+[00:00:01] Agent: Hello, I am an AI assistant from Sunrise Finance.
+[00:00:05] Customer: Yes, tell me.
+[00:00:07] System: verify_identity: success
+[00:00:09] Agent: Thank you. Your loan account number is 5021 7788 9900 1234,
+  and the EMI of 6,100 rupees is due tomorrow.
+[00:00:20] Customer: Okay.
