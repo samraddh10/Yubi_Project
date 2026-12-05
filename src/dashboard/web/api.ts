@@ -128,6 +128,8 @@ interface Snapshot {
   policies: PolicyInfo[];
   counters: Counters;
   feed: FeedItem[];
+  /** Verdicts in each second of the whole run. The feed holds only the latest calls, so a page opened late needs this. */
+  perSecond?: number[];
   final: FinalReport | null;
 }
 
@@ -150,8 +152,8 @@ function bucket(perSecond: number[], items: readonly FeedItem[]): number[] {
 function reduce(state: AuditState, action: Action): AuditState {
   switch (action.type) {
     case "snapshot": {
-      const { run, policies, counters, feed, final } = action.snapshot;
-      return { connection: "live", run, policies, counters, feed: [...feed].reverse(), perSecond: bucket([], feed), final };
+      const { run, policies, counters, feed, final, perSecond } = action.snapshot;
+      return { connection: "live", run, policies, counters, feed: [...feed].reverse(), perSecond: perSecond ? [...perSecond] : bucket([], feed), final };
     }
     case "verdicts": {
       const newestFirst = [...action.items].reverse();
