@@ -20,16 +20,16 @@ A lender's AI voice agents make 100,000 calls a day under hard rules: disclose b
 Trade-offs: deterministic monitors for hard rules (auditable, microseconds per turn); an LLM only where meaning matters (P7/P8). Fail closed: uncertainty costs reviewer time, never a missed breach.
 
 ## 3. User Interface Design
-A CLI prints summaries and accuracy tables. `make dashboard` serves a live React console: KPIs, per-policy bars, and transcripts with evidence highlighted.
+CLI summaries and accuracy tables; `make dashboard` serves a live React console with KPIs, per-policy bars and evidence-highlighted transcripts.
 
 ## 4. System Architecture & Technical Approach
 Each policy is a Dwyer specification pattern (absence, precedence, bounded existence/response, metadata window), compiled from a declarative catalog into a latched state machine.
 
 Pipeline: bounded streaming reader → zod validation (invalid → DLQ) → idempotency (callId + content hash) → bounded queue → workers → evidence check → verdict. Batch replays the online path.
-- **Tier 0 (P1–P7):** spoken-number and Hinglish normalization; negation-scoped detectors ("never share your OTP" is a warning).
-- **Tier 1 (P7/P8):** character 3–5-gram TF-IDF cosine against exemplars written from policy text. A P8 hit needs a claim marker (certainty, returns, waiver, consequence, urgency).
+- **Tier 0 (P1–P7):** spoken-number and Hinglish normalization; negation-scoped detectors.
+- **Tier 1 (P7/P8):** character 3–5-gram TF-IDF cosine against exemplars written from policy text. A P8 hit also needs a claim marker.
 - **Tier 2:** Groq `gpt-oss-20b` judges a ±2-turn window behind a sliding-window rate limiter and circuit breaker.
-- **Input adapter:** maps other shapes (`role`/`content`, plain text) with tagged defaults; never repairs documented records. Missing metadata fails closed: Asia/Kolkata assumed, undecidable P6 skipped, unconfirmable P2 reviewed.
+- **Input adapter:** maps other shapes (`role`/`content`, plain text) with tagged, fail-closed defaults (undecidable P6 skipped, unconfirmable P2 reviewed); documented records are never repaired.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 Tested in `tests/invariants/`:
@@ -41,22 +41,23 @@ Tested in `tests/invariants/`:
 - **I6 Evidence:** every quote is a substring of its turn.
 - **I7–I9:** labels never affect verdicts; fuzzed input never crashes; the limiter never exceeds its limits.
 
-Edge cases: 67 adversarial calls (prompt injection, negated and conditional threats, masked numbers, the 19:00:00 boundary), 22 calls in other formats, +05:45 and DST timestamps, metamorphic tests, oversized lines. 756 tests pass.
+Edge cases: 67 adversarial calls (prompt injection, negated and conditional threats, masked numbers, the 19:00:00 boundary), 22 calls in other formats, +05:45 and DST timestamps, metamorphic tests. 786 tests pass.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Linux container, Node 22.23.5, i9-13980HX, seed 42, tier 2 off unless noted. Three synthetic families of 50,000 calls; precision/recall, 95% Wilson intervals.
-- **Throughput:** 150,000 calls in 43.1 s (3,478 calls/s), peak RSS 557 MB; per turn p50 5.5 µs, p99 98 µs.
+- **Throughput (5 trials × 20k calls):** median 3,501 calls/s, 95% interval 3,351–3,506, CV 1.9%; per turn p50 5.4 µs, p99 94 µs.
+- **Open-loop Poisson load:** 1,000× production (1,157 calls/s): p99 1.9 ms arrival-to-verdict; a 0.5 s burst at 10,000× (4,035-call backlog) clears in 1.1 s, I1 and verdicts intact.
 - **A (development):** 1.000/0.983.
 - **B:** 0.405/0.754 held-out; 0.992/0.924 after a fix round tuned on it.
-- **C (held-out, written after that round's freeze):** 0.690 (0.684–0.697) / 0.736 (0.729–0.742). P2/P6 recall 0.976/1.000; P1 precision 0.28 (one unseen wording); P7/P8 recall 0.13/0.18 (new insults, claims). Not blind: written in the round's session.
+- **C (held-out, written after that round's freeze):** 0.690 (0.684–0.697) / 0.736 (0.729–0.742). P2/P6 recall 0.976/1.000; P1 precision 0.28 (one unseen wording); P7/P8 recall 0.13/0.18. Not blind: written in the round's session.
 - **LLM judge:** 0.950 agreement (0.900–0.975) on 139 ambiguous turns, before the round.
 - **`make run`:** cold build and run, about 50 s.
 
 ## 7. Trade-Off Analysis & Scalability Limits
-- **Rules and lexical tier 1:** deterministic, explainable, precise (1.000 on C for six policies), but they miss new phrasings (C's P7/P8 recall).
+- **Rules and lexical tier 1:** deterministic, explainable, precise (1.000 on C for six policies), but they miss new phrasings.
 
-At 10× (1M calls/day, 12 calls/s), CPU is ample. Bottlenecks:
-1. **Memory, single point of failure:** a run holds verdicts, the idempotency map and latency samples (557 MB per 150k calls, about 3.7 GB at 1M). Fix: callId-partitioned Redis Streams consumer groups, Redis `SET NX` idempotency with TTL, verdicts streamed to Postgres, fixed-size latency histograms.
+At 10× (12 calls/s), CPU is ample. Bottlenecks:
+1. **Memory, single point of failure:** a run holds verdicts, the idempotency map and latency samples (554 MB per 150k calls, about 3.7 GB at 1M). Fix: callId-partitioned Redis Streams consumer groups, `SET NX` idempotency with TTL, verdicts streamed to Postgres, latency histograms.
 2. **Open-vocabulary recall vs judge quota:** judging every P7/P8 turn needs far more than the free plan's 1,000 calls/day. Fix: embedding tier 1, self-hosted judge, batching.
 
 ## 8. AI Assistance Audit Log
