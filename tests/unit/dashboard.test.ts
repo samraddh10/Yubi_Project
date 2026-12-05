@@ -127,8 +127,8 @@ describe("dashboard API", () => {
       final: { conservation: { ok: boolean }; evaluation: { name: string; calls: number }[] };
     };
     expect(s.run).toMatchObject({ sources: ["generated", "malformed"], concurrency: 3 });
-    expect(s.policies.map((p) => p.tier)).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
-    expect(s.policies.filter((p) => p.semanticBackup).map((p) => p.id)).toEqual(["P7"]);
+    expect(s.policies.map((p) => p.tier)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(s.policies.filter((p) => p.semanticBackup).map((p) => p.id)).toEqual(["P7", "P8"]);
     expect(s.counters.audited).toBe(s.counters.PASS + s.counters.FAIL + s.counters.NEEDS_REVIEW);
     expect(s.feed.length).toBe(s.counters.audited);
     expect(s.feed.every((f) => Number.isInteger(f.t) && f.t >= 0)).toBe(true);
