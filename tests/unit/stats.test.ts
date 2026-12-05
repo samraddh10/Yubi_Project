@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mulberry32 } from "../../src/generator/rng.ts";
-import { bootstrapInterval95, describeTrials, mean, median, sampleSd, tCritical95, tInterval95 } from "../../src/metrics/stats.ts";
+import { bootstrapInterval95, bootstrapRatioInterval95, describeTrials, mean, median, sampleSd, tCritical95, tInterval95 } from "../../src/metrics/stats.ts";
 
 /** Standard normal draws (Box–Muller) from a seeded generator. */
 function normals(seed: number): () => number {
@@ -117,6 +117,25 @@ describe("bootstrapInterval95", () => {
   it("has no interval below two values, and rejects a bad resample count", () => {
     expect(bootstrapInterval95([1])).toEqual({ lo: NaN, hi: NaN });
     expect(() => bootstrapInterval95([1, 2], { resamples: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("bootstrapRatioInterval95", () => {
+  it("brackets the ratio of medians within the extreme ratios, reproducibly", () => {
+    const fast = [7000, 7100, 6900, 7050, 6950];
+    const slow = [3500, 3480, 3520, 3490, 3510];
+    const ci = bootstrapRatioInterval95(fast, slow, { seed: 4 });
+    expect(ci).toEqual(bootstrapRatioInterval95(fast, slow, { seed: 4 }));
+    expect(ci.lo).toBeLessThanOrEqual(median(fast) / median(slow));
+    expect(ci.hi).toBeGreaterThanOrEqual(median(fast) / median(slow));
+    expect(ci.lo).toBeGreaterThanOrEqual(6900 / 3520);
+    expect(ci.hi).toBeLessThanOrEqual(7100 / 3480);
+  });
+
+  it("is exactly the ratio for constant groups, NaN below two values, and rejects a bad resample count", () => {
+    expect(bootstrapRatioInterval95([6, 6, 6], [3, 3])).toEqual({ lo: 2, hi: 2 });
+    expect(bootstrapRatioInterval95([1], [1, 2])).toEqual({ lo: NaN, hi: NaN });
+    expect(() => bootstrapRatioInterval95([1, 2], [1, 2], { resamples: 0 })).toThrow(RangeError);
   });
 });
 
