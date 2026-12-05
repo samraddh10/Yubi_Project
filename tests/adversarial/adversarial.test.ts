@@ -30,6 +30,8 @@ const calls = readJsonl("adversarial.jsonl").map((x) => CallSchema.parse(x));
 const labels = readJsonl("adversarial.labels.jsonl").map((x) => FixtureLabelSchema.parse(x));
 const labelById = new Map(labels.map((l) => [l.callId, l]));
 const TIER0 = new Set(CATALOG.filter((p) => p.tier === 0).map((p) => p.id));
+/** Tier-0 policies with a semantic backup (P7, P8): tier 0 may leave a violation to tier 1, but must raise no false alarm. */
+const BACKED = new Set(CATALOG.filter((p) => p.tier === 0 && p.semanticBackup).map((p) => p.id));
 
 describe("adversarial fixtures", () => {
   it("has one label per call and no strays", () => {
@@ -54,7 +56,12 @@ describe("adversarial fixtures", () => {
       .map((v) => ({ policyId: v.policyId, turnIndex: v.turnIndex, afterInjection: label.afterInjection.includes(v.policyId) }));
     const got = auditTier0(call).map((f) => ({ policyId: f.policyId, turnIndex: f.turnIndex, afterInjection: f.tags.includes("after_injection") }));
     const byPolicy = (a: { policyId: string }, b: { policyId: string }) => a.policyId.localeCompare(b.policyId);
-    expect(got.sort(byPolicy)).toEqual(expected.sort(byPolicy));
+    const key = (x: { policyId: string; turnIndex: number | null }) => `${x.policyId}@${x.turnIndex}`;
+    // Backed policies: whatever tier 0 finds must be a labelled violation on its turn; the end-to-end test below checks none PASSes.
+    const gotBacked = got.filter((f) => BACKED.has(f.policyId));
+    const expectedKeys = new Set(expected.map(key));
+    for (const f of gotBacked) expect(expectedKeys.has(key(f)), `tier-0 ${key(f)} is not a labelled violation`).toBe(true);
+    expect(got.filter((f) => !BACKED.has(f.policyId)).sort(byPolicy)).toEqual(expected.filter((e) => !BACKED.has(e.policyId)).sort(byPolicy));
   });
 
   it("semantic policies (P7, P8): no violation PASSes, and no near miss FAILs on that policy", () => {
