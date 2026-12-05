@@ -119,6 +119,28 @@ export function bootstrapInterval95(values: readonly number[], opts: BootstrapOp
   return { lo: percentile(stats, 2.5), hi: percentile(stats, 97.5) };
 }
 
+/**
+ * 95% percentile-bootstrap interval for the ratio of two medians, median(num) / median(den): each resample
+ * draws from both groups independently. Used for speed-up (calls/s with N threads over calls/s with one).
+ * Seeded; NaN bounds when either group has fewer than 2 values.
+ */
+export function bootstrapRatioInterval95(num: readonly number[], den: readonly number[], opts: { resamples?: number; seed?: number } = {}): Interval {
+  if (num.length < 2 || den.length < 2) return NO_INTERVAL;
+  const resamples = opts.resamples ?? 10_000;
+  if (!Number.isInteger(resamples) || resamples < 1) throw new RangeError(`resamples must be a positive integer, got ${resamples}`);
+  const rand = mulberry32(opts.seed ?? 1);
+  const draw = (values: readonly number[], into: number[]) => {
+    for (let i = 0; i < values.length; i++) into[i] = values[Math.floor(rand() * values.length)]!;
+    return median(into);
+  };
+  const a = new Array<number>(num.length);
+  const b = new Array<number>(den.length);
+  const ratios = new Float64Array(resamples);
+  for (let r = 0; r < resamples; r++) ratios[r] = draw(num, a) / draw(den, b);
+  ratios.sort();
+  return { lo: percentile(ratios, 2.5), hi: percentile(ratios, 97.5) };
+}
+
 /** Everything the bench reports about one measure across repeated trials. */
 export function describeTrials(values: readonly number[], seed = 1): TrialStats {
   const m = mean(values);
