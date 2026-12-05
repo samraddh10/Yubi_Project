@@ -100,7 +100,10 @@ describe("panSpans", () => {
   it.each([
     ["my PAN is ABCDE1234F ok", 1],
     ["PAN is A B C D E one two three four F", 1],
-    ["PAN is abcde 1234 f", 1],
+    ["PAN is abcpe 1234 f", 1],
+    // A PAN's fourth letter names the holder type (P, C, H, F, …): a five-letter word without one is not a PAN's start.
+    ["PAN is abcde 1234 f", 0],
+    ["aapka 6235 i mean", 0],
     ["ending 1234 f", 0],
   ])("%s → %d PAN(s)", (text, count) => {
     expect(panSpans(tokenize(text))).toHaveLength(count);
