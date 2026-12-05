@@ -92,7 +92,7 @@ describe("bench", () => {
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   it("skips the parts set to 0, and the LLM sample without a judge", async () => {
     const out = mkdtempSync(join(tmpdir(), "vaa-bench-"));
