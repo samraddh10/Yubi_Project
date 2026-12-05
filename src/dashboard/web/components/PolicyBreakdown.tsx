@@ -12,8 +12,9 @@ export function PolicyBreakdown({ policies, counters }: { policies: PolicyInfo[]
   const review = (id: PolicyInfo["id"]) => counters?.reviewByPolicy[id] ?? 0;
   const max = Math.max(1, ...policies.map((p) => fail(p.id) + review(p.id)));
 
+  // The card fills its grid cell, and the table its card, so this column ends level with the charts beside it.
   return (
-    <Card>
+    <Card className="flex h-full flex-col">
       <CardHeader
         title="Policy breakdown"
         subtitle="Calls that failed on each policy, or were sent to a human for it"
@@ -29,8 +30,8 @@ export function PolicyBreakdown({ policies, counters }: { policies: PolicyInfo[]
           </div>
         }
       />
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+      <div className="flex-1 overflow-x-auto">
+        <table className="h-full w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-faint">
               <th scope="col" className="px-4 py-2 font-medium">Policy</th>
