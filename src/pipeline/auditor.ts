@@ -1,7 +1,8 @@
 import type { Call, Verdict } from "../types.ts";
 import { IdempotencyStore, contentHash } from "./idempotency.ts";
 import { InMemoryQueue } from "./inMemoryQueue.ts";
-import { OversizedLine, parseLine, type DlqReason, type Source } from "./ingest.ts";
+import type { InputInfo } from "./adapter.ts";
+import { BadRecord, OversizedLine, ParsedRecord, parseLine, parseValue, type DlqReason, type ParseResult, type Source } from "./ingest.ts";
 import { Ledger, type ConservationReport } from "./ledger.ts";
 import type { Queue } from "./queue.ts";
 import { OnlineAudit, headerOf, type AuditOptions, type Escalation, type Intervention } from "./stream.ts";
@@ -50,6 +51,8 @@ export async function auditCallAsync(call: Call, opts: AuditOptions = {}): Promi
 export interface WorkItem {
   seq: number;
   call: Call;
+  /** What the adapter did, for a call mapped from another format. */
+  input?: InputInfo;
 }
 
 export interface DlqEntry {
@@ -76,8 +79,8 @@ export interface PipelineOptions {
   concurrency?: number;
   /** Queue capacity, i.e. how far ingest may run ahead of the workers. Default 256. */
   queueCapacity?: number;
-  /** Replaces the auditor, e.g. to add tiers or to test failure handling. */
-  audit?: (call: Call) => AuditOutcome | Promise<AuditOutcome>;
+  /** Replaces the auditor, e.g. to add tiers or to test failure handling. `input` is set for calls the adapter mapped. */
+  audit?: (call: Call, input?: InputInfo) => AuditOutcome | Promise<AuditOutcome>;
   /** Replaces the queue, e.g. with an adapter for an external broker. */
   queue?: Queue<WorkItem>;
 }
@@ -109,7 +112,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
   const concurrency = opts.concurrency ?? 4;
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
   const queue = opts.queue ?? new InMemoryQueue<WorkItem>(opts.queueCapacity ?? 256);
-  const audit = opts.audit ?? auditCall;
+  const audit = opts.audit ?? ((call: Call, input?: InputInfo) => auditCall(call, { input }));
   const ledger = new Ledger();
   const idempotency = new IdempotencyStore();
 
@@ -130,7 +133,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
       where.delete(item.seq);
       const t0 = performance.now();
       try {
-        const out = await audit(item.call);
+        const out = await audit(item.call, item.input);
         verdicts.push({ seq: item.seq, verdict: out.verdict, interventions: out.interventions, escalations: out.escalations });
         for (const us of out.turnMicros) turnMicros.push(us);
         turns += item.call.turns.length;
@@ -157,13 +160,24 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
           ledger.record(seq, "dlq");
           continue;
         }
-        const text = line === 1 ? raw.replace(/^﻿/, "") : raw;
-        if (text.trim() === "") {
-          blankLines++;
+        if (raw instanceof BadRecord) {
+          const seq = ledger.ingest();
+          dlq.push({ seq, source: source.name, line, callId: null, reason: raw.reason, detail: raw.detail });
+          ledger.record(seq, "dlq");
           continue;
         }
+        let parsed: ParseResult;
+        if (raw instanceof ParsedRecord) {
+          parsed = parseValue(raw.value);
+        } else {
+          const text = line === 1 ? raw.replace(/^﻿/, "") : raw;
+          if (text.trim() === "") {
+            blankLines++;
+            continue;
+          }
+          parsed = parseLine(text);
+        }
         const seq = ledger.ingest();
-        const parsed = parseLine(text);
         if (!parsed.ok) {
           dlq.push({ seq, source: source.name, line, callId: parsed.callId, reason: parsed.reason, detail: parsed.detail });
           ledger.record(seq, "dlq");
@@ -183,7 +197,7 @@ export async function runPipeline(sources: readonly Source[], opts: PipelineOpti
           continue;
         }
         where.set(seq, { source: source.name, line });
-        await queue.push({ seq, call });
+        await queue.push(parsed.input ? { seq, call, input: parsed.input } : { seq, call });
       }
     }
   } finally {
