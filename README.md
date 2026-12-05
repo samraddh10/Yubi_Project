@@ -1,5 +1,7 @@
 # Voice Agent Safety & Invariant Verification
 
+[![CI](https://github.com/samraddh10/Yubi_Project/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/samraddh10/Yubi_Project/actions/workflows/ci.yml)
+
 Yubi Engineering Campus Challenge, **Problem 4**: a framework that continuously audits autonomous voice agents
 (100,000 calls a day) for policy violations and safety breaches, while the call happens and after it ends.
 
@@ -11,7 +13,7 @@ The pipeline is built around tested invariants: no call is lost or audited twice
 
 > **Status: complete.** All eight policies are checked. Deterministic monitors cover P1–P7. A lexical scorer covers P7/P8, and P8
 > findings also need a claim marker. An optional LLM judge takes the turns the scorer cannot decide. Invariants I1–I9 are tested,
-> and all 786 tests pass on Windows and in the Linux build image. Transcripts in other shapes (chat messages, other key names, plain text)
+> and all 801 tests pass on Windows, in the Linux build image and in CI. Transcripts in other shapes (chat messages, other key names, plain text)
 > are mapped onto the documented format by an [input adapter](#other-shapes-the-input-adapter). Accuracy is measured on three generated families:
 > A (development), B (held-out until a fix round tuned on its errors) and C (held-out, written after that round's freeze).
 > The held-out numbers are lower, and the [evaluation](#evaluation-development-vs-held-out) says where and why.
@@ -75,17 +77,18 @@ node dist/cli.js run                                          # the sample run, 
 node dist/cli.js run --input calls.jsonl                      # your own calls
 node dist/cli.js run --input calls.jsonl --labels labels.jsonl  # ... scored against your labels
 node dist/cli.js run --input transcripts/                     # every .jsonl, .ndjson, .json and .txt file in a folder
+node dist/cli.js run --threads 4                              # the same audit on 4 cores (same output files)
 node dist/cli.js generate --n 5000 --seed 7 --family C        # a synthetic dataset with ground truth labels
-node dist/cli.js bench                                        # stress run, 5 repeated trials, sweep, open-loop load test
+node dist/cli.js bench                                        # stress run, trials on 1–8 threads, sweep, open-loop load test
 node dist/cli.js serve                                        # live dashboard on http://127.0.0.1:8080 (npm run build bundles the UI)
 node dist/cli.js --help                                       # every command and flag
 ```
 
 | Command | Flags | What it does |
 |---|---|---|
-| `run` (default) | `--input <file\|dir\|->` `--labels <file>`, or `--generate <n>` (A) `--held-out <n>` (B) `--fresh <n>` (C) `--seed <s>` `--no-fixtures`; `--concurrency <k>` `--out <dir>` `--no-llm` | Audits calls, writes the four output files, scores labelled sets |
+| `run` (default) | `--input <file\|dir\|->` `--labels <file>`, or `--generate <n>` (A) `--held-out <n>` (B) `--fresh <n>` (C) `--seed <s>` `--no-fixtures`; `--concurrency <k>` `--threads <n>` `--out <dir>` `--no-llm` | Audits calls, writes the four output files, scores labelled sets |
 | `generate` | `--n` `--seed` `--family A\|B\|C` `--out` | Writes `calls.jsonl` and `labels.jsonl` |
-| `bench` | `--calls` (a third per family) `--seed` `--trials <n>` `--trial-calls <n>` `--sweep` `--concurrency 1,2,4` `--load 10,100,1000` `--load-seconds <s>` `--burst <x>` `--llm-sample <n>` `--out` | Stress run, repeated trials, concurrency sweep, open-loop load test, optional LLM sample; writes `bench.json` |
+| `bench` | `--calls` (a third per family) `--seed` `--trials <n>` `--trial-calls <n>` `--threads 1,2,4,8` `--sweep` `--concurrency 1,2,4` `--load 10,100,1000` `--load-seconds <s>` `--burst <x>` `--llm-sample <n>` `--out` | Stress run, repeated trials and a thread-scaling curve, concurrency sweep, open-loop load test, optional LLM sample; writes `bench.json` |
 | `serve` | `--port` `--host` `--pace <ms>`, plus `run`'s input flags | Live dashboard |
 
 Unknown or conflicting flags are errors. Exit codes: `0` done, `1` an invariant broke (I1, or I3 in `bench`, under load too), `2` bad arguments or I/O error.
@@ -226,7 +229,7 @@ JSONL, .json, .txt ─► ingest (bounded reader, JSON, zod schema; other shapes
       idempotency (callId + content hash) ──redelivery──► duplicate                    │  ledger:
             │                          └─conflict──► DLQ                               │  ingested =
             ▼                                                                          │  verdicts + DLQ
-      bounded queue (backpressure) ─► worker pool                                      │  + duplicates (I1)
+      bounded queue (backpressure) ─► worker pool (in-process, or --threads n cores)   │  + duplicates (I1)
             ┌───────────────────────────┘                                              │
             ▼                                                                          │
       OnlineAudit, turn by turn:                                                       │
@@ -240,8 +243,11 @@ JSONL, .json, .txt ─► ingest (bounded reader, JSON, zod schema; other shapes
 
 - **Online and batch use one path.** A finished call is audited by replaying it turn by turn through the same `OnlineAudit` that a live call would use.
 - **Monitors are safety properties.** Each one latches on its first breach, so a finding raised mid-call is never taken back (I4). That is what makes acting on it safe.
-- **Cost.** About 5.4 µs per turn at p50 and 94 µs at p99 for tiers 0 and 1 (medians of 5 trials). 100,000 calls a day is about
-  1.2 calls a second; one core audits about 3,500 calls a second from JSONL (see [Benchmarks](#benchmarks)).
+- **Several cores, one owner for the invariants.** `--threads n` moves only the audit to `n` worker threads (`src/pipeline/threadPool.ts`).
+  Ingest, validation, idempotency, the queue, the ledger and the output order stay on the main thread, so I1–I3 keep one owner and the
+  output files are byte-identical at any thread count. A crashed thread is replaced; the calls it held go to the DLQ, never to PASS.
+- **Cost.** About 5.5 µs per turn at p50 and 98 µs at p99 for tiers 0 and 1 (medians of 5 trials). 100,000 calls a day is about
+  1.2 calls a second; one core audits about 3,400 calls a second from JSONL, and 8 threads about 15,600 (see [Benchmarks](#benchmarks)).
 
 ## Evaluation: development vs held-out
 
@@ -328,67 +334,89 @@ PASSes and none of their compliant calls FAILs; two go to review.
 ## Benchmarks
 
 `make bench` runs in the Linux container: a 13th-gen Intel i9-13980HX laptop, 32 cores, Node 22.23.5, seed 42, tier 2 off.
-The figures below come from one `make bench BENCH_FLAGS="--calls 150000"` run (145 s), the run behind the accuracy tables.
-Plain `make bench` uses 100,000 calls for the stress run and takes about 2 minutes (123 s, plus 9 s to build the image).
+The figures below come from one `make bench BENCH_FLAGS="--calls 150000"` run (191 s), the run behind the accuracy tables.
+Plain `make bench` uses 100,000 calls for the stress run and takes about 2¾ minutes (167 s, plus the image build).
 
 **Throughput, as repeated trials.** One run depends on the state of the machine at that moment: this bench's single
-150,000-call run gave 3,361 calls/s, while the previous submission's run gave 3,478. So `bench` also audits one 20,000-call
+150,000-call run gave 3,362 calls/s, and an earlier run gave 3,478. So `bench` also audits one 20,000-call
 JSONL file (a third each of A, B and C) 5 times after a warm-up, through the production path (read, parse, validate, dedupe,
 audit at concurrency 4). The spread across trials is the machine's run-to-run noise, not the data's.
 Each row gives the median with a 95% percentile-bootstrap interval for the median (10,000 seeded resamples), and the mean with
-a 95% Student-t interval (4 degrees of freedom). With 5 trials the bootstrap interval is the [min, max] range of the trials,
-which contains the true median with probability 1 − 2 × 0.5⁵ ≈ 94%.
+a 95% Student-t interval (4 degrees of freedom). With 5 trials the bootstrap interval is about the [min, max] range of the
+trials, which contains the true median with probability 1 − 2 × 0.5⁵ ≈ 94%.
 
-| 5 trials × 20,000 calls | Median [95% interval] | Mean ± 95% t | CV |
+| 5 trials × 20,000 calls, one core | Median [95% interval] | Mean ± 95% t | CV |
 |---|---|---|---|
-| Calls/s | **3,501** [3,351–3,506] | 3,460 ± 83 | 1.9% |
-| Turns/s | 38,023 [36,393–38,075] | 37,579 ± 898 | 1.9% |
-| Per turn p50 | 5.4 µs [5.4–5.5] | 5.5 ± 0.1 | 0.9% |
-| Per turn p95 | 64.6 µs [64.5–65.6] | 64.8 ± 0.5 | 0.7% |
-| Per turn p99 | 94.3 µs [94.0–96.9] | 94.9 ± 1.5 | 1.3% |
-| Per call p50 | 0.230 ms [0.230–0.235] | 0.231 ± 0.002 | 0.8% |
-| Per call p95 | 0.329 ms [0.328–0.334] | 0.330 ± 0.003 | 0.8% |
-| Per call p99 | 0.437 ms [0.411–0.444] | 0.429 ± 0.020 | 3.8% |
+| Calls/s | **3,427** [3,266–3,460] | 3,399 ± 98 | 2.3% |
+| Turns/s | 37,214 [35,471–37,571] | 36,916 ± 1,069 | 2.3% |
+| Per turn p50 | 5.5 µs [5.5–5.6] | 5.5 ± 0.0 | 0.5% |
+| Per turn p95 | 66.0 µs [65.7–67.2] | 66.2 ± 0.7 | 0.9% |
+| Per turn p99 | 98.4 µs [97.4–100.7] | 98.6 ± 1.5 | 1.3% |
+| Per call p50 | 0.235 ms [0.233–0.239] | 0.235 ± 0.003 | 1.0% |
+| Per call p95 | 0.339 ms [0.337–0.347] | 0.340 ± 0.005 | 1.3% |
+| Per call p99 | 0.453 ms [0.450–0.545] | 0.471 ± 0.051 | 8.7% |
 
 I1 held and the verdicts were byte-identical in every trial. Per-turn latency covers tiers 0 and 1, measured in online mode;
 per-call latency is time in a worker, queue wait excluded.
+
+**Scaling across cores.** The same 5 trials on `--threads` 2, 4 and 8, each after one untimed warm-up pass. Speed-up is the
+median over the one-core median, with a 95% bootstrap interval for that ratio (both groups resampled).
+
+| Audit threads | Calls/s, median [95% interval] | Speed-up [95% interval] | Efficiency |
+|---|---|---|---|
+| 1 (in-process) | 3,427 [3,266–3,460] | 1 | 100% |
+| 2 | 6,838 [6,294–6,874] | 2.00× [1.84–2.09] | 100% |
+| 4 | 12,418 [12,193–12,599] | **3.62×** [3.54–3.80] | 91% |
+| 8 | 15,625 [14,888–15,937] | **4.56×** [4.34–4.78] | 57% |
+
+The verdicts are byte-identical at every thread count (I3), and I1 held in every trial. Scaling is near-linear to 4 threads.
+At 8, the main thread is the limit: it reads, parses, validates, hashes and hands every call off, so it caps out at roughly
+16,000 calls/s. A CPU profile at 8 threads shows the main thread busy with the hand-off (`postMessage`, about 16%), `JSON.parse`
+(11%), garbage collection (9%) and validation plus hashing (about 13%). The next step would be to parse and validate in the threads
+too, or to shard ingest by callId across processes.
 
 **Open-loop load.** The runs above are closed-loop: the next call is handed over only when there is room, so they cannot show
 what happens when calls arrive faster than they are audited. In the load test, every call gets an arrival time from a seeded
 Poisson process (independent customers hang up at independent times) and is released at that time whatever the auditor is doing.
 Latency runs from the scheduled arrival to the verdict, so waiting behind a backlog counts (no coordinated omission).
-The production rate is 100,000 calls a day, 1.16 calls/s. Each step goes through the same pipeline as `run`.
+The production rate is 100,000 calls a day, 1.16 calls/s. Each step goes through the same pipeline as `run`. Each step's arrivals
+come from its own seed, so the burst on 8 threads replays exactly the same 6,407 arrivals as the burst on one core.
 
 | Arrivals (Poisson) | Calls | Arrival → verdict p50 / p95 / p99 / max | Upstream backlog peak | I1 |
 |---|---|---|---|---|
-| 10× production, 11.6/s for 10 s | 135 | 1.39 / 2.15 / 2.26 / 2.28 ms | 1 | OK |
-| 100×, 116/s for 10 s | 1,137 | 1.26 / 1.91 / 2.14 / 2.79 ms | 2 | OK |
-| 1,000×, 1,157/s for 10 s | 11,576 | 1.00 / 1.63 / 1.92 / 2.86 ms | 7 | OK |
-| Burst: 116/s for 2 s, then 10,000× (11,574/s) for 0.5 s, then 116/s for 3 s | 6,387 | 521 / 1,056 / 1,102 / 1,113 ms | 4,035 | OK |
+| 10× production, 11.6/s for 10 s | 124 | 1.26 / 1.75 / 1.95 / 1.95 ms | 0 | OK |
+| 100×, 116/s for 10 s | 1,170 | 1.14 / 1.70 / 1.91 / 2.54 ms | 2 | OK |
+| 1,000×, 1,157/s for 10 s | 11,475 | 1.00 / 1.64 / 1.97 / 4.71 ms | 8 | OK |
+| Burst: 116/s for 2 s, then 10,000× (11,574/s) for 0.5 s, then 116/s for 3 s | 6,407 | 531 / 1,081 / 1,133 / 1,145 ms | 4,026 | OK |
+| The same burst on 8 threads | 6,407 | **1.54 / 3.70 / 5.17 / 6.60 ms** | 35 | OK |
 
 - **Up to 1,000× production, a verdict comes about 1–2 ms after the call ends.** About 0.7 ms of that is the load generator's
   own timer waking up (`sourceLagMs` in `bench.json`). Latency falls as the rate rises because the audit itself is faster on a
   busy core: in a load-only rerun, p50 0.27 ms per call at 1,000× against 0.65 ms at 10× (`serviceMs`), most likely because
   caches and clocks go cold between sparse calls.
-- **The burst.** 5,799 calls arrive within 0.5 s, about 3.3× what one core audits. The backlog peaks at 4,035 calls and clears
-  1.1 s after the peak ends. No call is lost (I1), and the verdicts are identical, call by call, to a batch run of the same calls.
-- **Where the backlog waits.** The bounded queue (256) never filled: high water 0, and no push waited for room. Ingest and the workers
-  share one thread, so ingest cannot outrun them, and the backlog waits upstream of ingest. In production that is the broker's
-  consumer lag, which is where it belongs: inside the auditor, the queue never holds more than 256 calls.
+- **The burst.** 5,766 calls arrive within 0.5 s, about 3.4× what one core audits. On one core the backlog peaks at 4,026 calls
+  and clears 1.1 s after the peak ends. On 8 threads the same arrivals never back up: p99 5.2 ms, cleared 2 ms after the peak.
+  No call is lost (I1), and the verdicts are identical, call by call, to a batch run of the same calls.
+- **Where the backlog waits.** In-process, the bounded queue (256) never fills: ingest and the workers share one thread, so ingest
+  cannot outrun them, and a backlog waits upstream of ingest. In production that is the broker's consumer lag, which is where it
+  belongs. With threads, the main thread hands calls off and ingest runs ahead, so the queue does fill (high water 256 in the
+  scaling trials) and then holds ingest back: the bound is what keeps memory flat.
 
 | | Result |
 |---|---|
-| Stress run (one run, behind the accuracy tables) | 150,000 calls read from JSONL, then parsed, validated, deduplicated and audited at concurrency 4: 44.6 s, 3,361 calls/s, peak RSS 554 MB, I1 OK |
-| Concurrency sweep | 10,000 calls at 1, 2, 4, 8 and 16 workers: 3,606 to 3,649 calls/s, verdicts byte-identical at every count (I3) |
+| Stress run (one run, behind the accuracy tables) | 150,000 calls read from JSONL, then parsed, validated, deduplicated and audited at concurrency 4: 44.6 s, 3,362 calls/s, peak RSS 545 MB, I1 OK |
+| Concurrency sweep | 10,000 calls at 1, 2, 4, 8 and 16 workers, one thread: 3,504 to 3,549 calls/s, verdicts byte-identical at every count (I3) |
 | LLM sample (`--llm-sample 140`, real `openai/gpt-oss-20b` on the Groq free plan; measured on the first submission, before the fix round) | 139 ambiguous family B turns, all decided: **agreement with the labels 0.950** (0.900–0.975), 39 TP, 3 FP, 4 FN, 93 TN. On those 137 calls, NEEDS_REVIEW fell from 69 to 0. Judge latency p50 0.6 s. The p95 of 57 s is time spent waiting in our own rate limiter: 7,000 tokens/min allows about 14 judged turns a minute |
 
-100,000 calls a day is 1.2 calls a second, so one core has about 3,000× headroom. Workers share one thread, so adding
-workers adds no speed: the sweep shows that queueing costs nothing measurable. Scaling past one core means sharding by callId (see SUBMISSION.md §7).
-`bench.json` holds every trial, every load step (with service time, source lag and queue figures) and the sweep.
+100,000 calls a day is 1.2 calls a second, so one core has about 3,000× headroom and 8 threads about 13,000×. In-process, workers
+share one thread, so adding workers adds no speed (the sweep); adding threads does (above). Past one machine, shard by callId (see SUBMISSION.md §7).
+`bench.json` holds every trial, every thread count, every load step (with service time, source lag and queue figures) and the sweep.
 
 ## Live dashboard
 
-`make dashboard`, then open http://localhost:8080 (locally: `npm run build && node dist/cli.js serve`).
+`make dashboard`, then open http://127.0.0.1:8080 (locally: `npm run build && node dist/cli.js serve`). Both listen on this
+machine only, because the page shows transcripts with customer names and numbers: Docker publishes the port on 127.0.0.1,
+and `serve` binds 127.0.0.1 unless `--host` says otherwise.
 The server audits the sample at a watchable pace (`--pace`, ms per call per worker) and streams each verdict over
 server-sent events to a React app (React, Vite and Tailwind CSS, in `src/dashboard/web/`). The app shows:
 - **Live status and KPIs:** calls audited, pass / fail / review shares, and mid-call interventions.
@@ -409,7 +437,7 @@ For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` 
 |---|---|---|
 | I1 Conservation | ingested = verdicts + DLQ + duplicates; checked every run, exit 1 if broken | `tests/invariants/conservation.test.ts` |
 | I2 Idempotency | a redelivered call gets one verdict; same callId with new content → DLQ | `tests/invariants/idempotency.test.ts` |
-| I3 Determinism | byte-identical output across runs, concurrency 1 vs 8, Windows vs Linux | `tests/invariants/determinism.test.ts`; `make bench` checks it on 10,000 calls at 1–16 workers, across 5 trials, and under load against a batch run |
+| I3 Determinism | byte-identical output across runs, concurrency 1 vs 8, Windows vs Linux | `tests/invariants/determinism.test.ts`; `make bench` checks it on 10,000 calls at 1–16 workers, across 5 trials at 1–8 threads, and under load against a batch run |
 | I4 Irrevocability | a FAIL on a prefix of a call stays a FAIL on every extension | `tests/invariants/irrevocability.test.ts` |
 | I5 Fail closed | an LLM error, timeout, 429, refusal or malformed answer gives NEEDS_REVIEW, never PASS | `tests/invariants/failClosed.test.ts` |
 | I6 Evidence integrity | every quote is a substring of its turn; fabricated quotes are downgraded | `tests/invariants/evidence.test.ts` |
@@ -417,14 +445,15 @@ For UI work, `npm run dev:web` runs Vite's dev server, which forwards `/events` 
 | I8 Robustness | arbitrary or malformed input never crashes a run (fuzzed with fast-check, including records in other shapes through the input adapter) | `tests/invariants/robustness.test.ts` |
 | I9 Rate-limit safety | on a fake clock, the LLM limiter never exceeds RPM, TPM or the daily budget | `tests/invariants/rateLimit.test.ts` |
 
-786 tests in 40 files: 10 invariant files (`tests/invariants/`), 28 unit files (`tests/unit/`) and 2 adversarial files (`tests/adversarial/`).
-Shared helpers (fixture loaders, a fake clock, a mock LLM client) live in `tests/support/`.
+801 tests in 41 files: 10 invariant files (`tests/invariants/`), 29 unit files (`tests/unit/`) and 2 adversarial files (`tests/adversarial/`).
+Shared helpers (fixture loaders, a fake clock, a mock LLM client, a crash-prone stand-in audit thread) live in `tests/support/`.
 Metamorphic tests (`tests/invariants/metamorphic.test.ts`) check that inserting filler turns, adding ASR fillers, changing Hinglish
 spellings, names or amounts leaves every verdict unchanged. `tests/adversarial/` holds 67 hand-written violations, near misses and injection attempts,
 and 22 labelled calls in other formats (`tests/fixtures/foreign/`), with 5 records the adapter must refuse. It also rewrites 367 documented calls as
 chat messages and checks that the adapter rebuilds each one exactly, with the same findings (a P2 hit goes to review when no identity check is readable).
 `tests/unit/` covers each normalizer, detector, pattern, tier and pipeline part, all three generator families, the metrics,
-the benchmark (trial statistics against the t table and a coverage check, seeded Poisson arrival schedules, the load runner),
+the thread pool (same outcomes as in-process; a crashed thread's calls go to the DLQ), the benchmark (trial statistics against
+the t table and a coverage check, seeded Poisson arrival schedules, the load runner),
 and the dashboard server. Tier 2 is tested only against a mock client and a local stand-in server: tests never call the real API.
 
 ```sh
@@ -450,8 +479,10 @@ src/detectors/         one detector per signal: credentials, PII, account detail
 src/monitors/          Dwyer patterns as latched state machines, compiled from the policy catalog
 src/policies/          the policy catalog and the P7/P8 exemplar banks
 src/tiers/             tier 0 session, tier 1 lexical scorer, tier 2 judge with its rate limiter, evidence check
-src/pipeline/          ingest (JSONL, .json, .txt, folders), input adapter, idempotency, queue, ledger, online audit, worker pool, verdict rule
+src/pipeline/          ingest (JSONL, .json, .txt, folders), input adapter, idempotency, queue, ledger, online audit, worker pool,
+                       audit threads (auditWorker.ts, threadPool.ts), verdict rule
 src/metrics/           latency percentiles, Wilson intervals, trial statistics, Poisson arrivals, load test, accuracy, run report, benchmarks
 src/dashboard/         live dashboard: node:http server with server-sent events (server.ts) and the React app (web/)
 tests/                 unit/, invariants/, adversarial/, fixtures/, support/
+.github/workflows/     CI: npm ci, typecheck, tests, Docker build and sample run (actions pinned by SHA)
 ```
