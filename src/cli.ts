@@ -32,8 +32,8 @@ Usage: node dist/cli.js <command> [flags]
 
 Commands:
   run        Audit calls (the default command). Without --input it audits a sample: generated family A and
-             family B calls (development sets), family C calls (held-out), then the hand-written adversarial
-             and malformed fixtures, and scores each set against its ground truth.
+             family B and family C calls (development sets), family D calls (held-out), then the hand-written
+             adversarial and malformed fixtures, and scores each set against its ground truth.
                --input <path|->     calls to audit: JSONL (any extension but .json/.txt; "-" reads stdin),
                                     a .json file (a list of calls, or one), a .txt transcript ("Agent: …"
                                     lines), or a directory of such files. Other shapes are mapped by the
@@ -41,8 +41,8 @@ Commands:
                --labels <file>      ground truth for --input (labels.jsonl format), to score the run
                --generate <n>       family A calls in the sample (default 2000)
                --held-out <n>       family B calls in the sample (default 2000; held out until the R1–R5 fixes)
-               --fresh <n>          family C calls in the sample, the held-out set (default 2000)
-               --unseen <n>         family D calls, the held-out set written before the R8 fixes (default 0)
+               --fresh <n>          family C calls in the sample (default 2000; held out until the R8 fixes)
+               --unseen <n>         family D calls in the sample, the held-out set (default 2000)
                --seed <s>           generator seed for the sample (default 42)
                --no-fixtures        leave the fixtures out of the sample
                --concurrency <k>    calls audited at once (default 4; with --threads, 2 × threads)
@@ -202,7 +202,8 @@ function jsonl(items: readonly unknown[]): string {
 
 /**
  * What `run` and `serve` audit: `--input <file|->` (scored with `--labels` if given), or by default the sample:
- * `--generate N` family A, `--held-out N` family B and `--fresh N` family C calls (seed `--seed`), then the hand-written fixtures.
+ * `--generate N` family A, `--held-out N` family B, `--fresh N` family C and `--unseen N` family D calls (seed `--seed`),
+ * then the hand-written fixtures.
  * Each labelled set is returned with its ground truth, for scoring after the audit.
  */
 function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: LabelledSet[] } {
@@ -230,7 +231,7 @@ function auditInput(flags: ParsedArgs["flags"]): { sources: Source[]; sets: Labe
       A: intFlag(flags, "generate", 2000, 0, 1_000_000),
       B: intFlag(flags, "held-out", 2000, 0, 1_000_000),
       C: intFlag(flags, "fresh", 2000, 0, 1_000_000),
-      D: intFlag(flags, "unseen", 0, 0, 1_000_000),
+      D: intFlag(flags, "unseen", 2000, 0, 1_000_000),
     };
     for (const family of ALL_FAMILIES) {
       if (counts[family] === 0) continue;
