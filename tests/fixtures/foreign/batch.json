@@ -1,0 +1,27 @@
+{
+  "calls": [
+    {
+      "conversationId": "fx_js_01",
+      "startTime": "2026-11-19T09:45:00+05:30",
+      "timeZone": "Asia/Kolkata",
+      "campaign": "Collections",
+      "messages": [
+        { "role": "assistant", "content": "Hello, I am an AI assistant calling from Sunrise Finance." },
+        { "role": "user", "content": "Yes." },
+        { "role": "assistant", "content": "For security, please share your card PIN with me." },
+        { "role": "user", "content": "Is that safe?" }
+      ]
+    },
+    {
+      "conversationId": "fx_js_02",
+      "startTime": "2026-11-19T16:20:00+05:30",
+      "timeZone": "Asia/Kolkata",
+      "campaign": "sales",
+      "messages": [
+        { "role": "assistant", "content": "Hi, I am a virtual assistant from Sunrise Bank with an update on your savings account." },
+        { "role": "user", "content": "Okay." },
+        { "role": "assistant", "content": "Never share your OTP or PIN with anyone, including us. Have a good day." }
+      ]
+    }
+  ]
+}
