@@ -39,7 +39,8 @@ describe("tokenize", () => {
   });
 
   it("does not merge five spelled letters (a PAN prefix) into an acronym", () => {
-    expect(tokenize("A B C P E").map((t) => t.w)).toEqual(["a", "b", "c", "p", "e"]);
+    // Next to the PAN's digits the letters stay single; without digits, four or more spelled letters read as one word.
+    expect(tokenize("A B C P E 1 2 3 4 F").map((t) => t.w)).toEqual(["a", "b", "c", "p", "e", "1", "2", "3", "4", "f"]);
   });
 
   it("every token's raw text is the exact substring at its offsets", () => {
