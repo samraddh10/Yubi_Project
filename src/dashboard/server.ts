@@ -13,7 +13,7 @@ import { POLICY_IDS, type Call, type PolicyId, type Verdict } from "../types.ts"
 
 /**
  * The live dashboard server: node:http and server-sent events, serving the React app that Vite builds into
- * dist/web (src/dashboard/web). The server audits its input once, at a set pace so the feed can be watched,
+ * dist/web (src/dashboard/web). The server audits its input once, at full speed unless paceMs slows it to be watched,
  * and streams each verdict as it is made. The page fetches a call's transcript and findings on demand.
  * Tier 2 stays off here: the dashboard is a view of the audit, not a way to spend quota.
  *
@@ -183,7 +183,10 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
         feed.push(item);
         if (feed.length > FEED_KEEP) feed.shift();
         broadcast("verdict", { item, counters });
+        // A pause, or at full speed a turn of the event loop (no timer, so no 15.6 ms step on Windows): the audit is
+        // synchronous, and without this the server could not answer the page or stream verdicts until it ended.
         if (opts.paceMs > 0) await sleep(opts.paceMs);
+        else await new Promise<void>((resolve) => setImmediate(resolve));
         return out;
       },
     });
