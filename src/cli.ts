@@ -19,7 +19,7 @@ export type Command = (typeof COMMANDS)[number];
 const FLAGS: Readonly<Record<Command, readonly string[]>> = {
   run: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "out", "no-llm"],
   generate: ["n", "seed", "family", "out"],
-  bench: ["calls", "seed", "sweep", "concurrency", "llm-sample", "out"],
+  bench: ["calls", "seed", "trials", "trial-calls", "sweep", "concurrency", "load", "load-seconds", "burst", "llm-sample", "out"],
   serve: ["input", "labels", "generate", "held-out", "fresh", "seed", "no-fixtures", "concurrency", "port", "host", "pace"],
 };
 
@@ -50,11 +50,20 @@ Commands:
   generate   Write a synthetic dataset: calls.jsonl plus ground truth in labels.jsonl.
                --n <n> (default 2000)  --seed <s> (default 42)  --family A|B|C  --out <dir> (default out/data)
   bench      Benchmarks: a stress run audited from JSONL files (throughput, latency percentiles, peak memory,
-             I1, accuracy per family), a concurrency sweep that also checks I3, and an optional LLM sample.
+             I1, accuracy per family), repeated trials with 95% intervals, a concurrency sweep that also checks
+             I3, an open-loop load test (Poisson arrivals, latency from arrival to verdict, backpressure, I1 under
+             load), and an optional LLM sample.
                --calls <n>          stress-run calls, a third each of families A, B and C (default 100000; 0 skips)
                --seed <s>           (default 42)
+               --trials <n>         repeated trials of the stress path on one file (default 5; 0 skips)
+               --trial-calls <n>    calls per trial (default 20000)
                --sweep <n>          calls per concurrency-sweep point (default 10000; 0 skips)
                --concurrency <list> sweep worker counts, comma-separated (default 1,2,4,8,16)
+               --load <list>        load-test rates as multiples of production (100,000 calls/day), comma-separated
+                                    (default 10,100,1000)
+               --load-seconds <s>   length of each load step (default 10; 0 skips the load test)
+               --burst <x>          burst peak, a multiple of production held for 0.5 s between 100× stretches
+                                    (default 10000; 0 skips the burst)
                --llm-sample <n>     judge about n ambiguous family B turns with the real tier-2 model (default 0;
                                     needs GROQ_API_KEY and spends real quota)
                --out <dir>          output folder (default out/bench): bench.json and the generated data
@@ -277,20 +286,33 @@ function benchLlmConfig() {
   return config;
 }
 
-/** `bench`: see metrics/bench.ts. Writes bench.json to --out; exits 1 if I1 or I3 broke. */
-async function bench(flags: ParsedArgs["flags"]): Promise<number> {
-  const concurrencies = stringFlag(flags, "concurrency", "1,2,4,8,16")
+/** A comma-separated list of integers, each in [min, max]. */
+function intListFlag(flags: ParsedArgs["flags"], name: string, fallback: string, min: number, max: number): number[] {
+  const values = stringFlag(flags, name, fallback)
     .split(",")
     .map((x) => Number(x.trim()));
-  if (concurrencies.some((c) => !Number.isInteger(c) || c < 1 || c > 256)) throw new Error("--concurrency must be a comma-separated list of integers from 1 to 256");
+  if (values.some((v) => !Number.isInteger(v) || v < min || v > max)) {
+    throw new Error(`--${name} must be a comma-separated list of integers from ${min} to ${max}`);
+  }
+  return values;
+}
+
+/** `bench`: see metrics/bench.ts. Writes bench.json to --out; exits 1 if I1 or I3 broke (in any part). */
+async function bench(flags: ParsedArgs["flags"]): Promise<number> {
+  const concurrencies = intListFlag(flags, "concurrency", "1,2,4,8,16", 1, 256);
   const out = stringFlag(flags, "out", join("out", "bench"));
   const llmSample = intFlag(flags, "llm-sample", 0, 0, 1000);
+  const loadSeconds = intFlag(flags, "load-seconds", 10, 0, 600);
+  const load = loadSeconds > 0 ? { multiples: intListFlag(flags, "load", "10,100,1000", 1, 100_000), seconds: loadSeconds, burstMultiple: intFlag(flags, "burst", 10_000, 0, 100_000) } : null;
   const report = await runBench(
     {
       calls: intFlag(flags, "calls", 100_000, 0, 1_000_000),
       seed: intFlag(flags, "seed", 42, 0, 0xffffffff),
+      trials: intFlag(flags, "trials", 5, 0, 100),
+      trialCalls: intFlag(flags, "trial-calls", 20_000, 1, 1_000_000),
       sweepCalls: intFlag(flags, "sweep", 10_000, 0, 1_000_000),
       concurrencies,
+      load,
       outDir: out,
       llmSample,
       llm: llmSample > 0 ? benchLlmConfig() : null,
@@ -300,7 +322,12 @@ async function bench(flags: ParsedArgs["flags"]): Promise<number> {
   writeFileSync(join(out, "bench.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(formatBench(report));
   console.log(`  wrote ${join(out, "bench.json")}`);
-  return (report.stress?.run.conservation.ok ?? true) && (report.sweep?.deterministic ?? true) ? 0 : 1;
+  const ok =
+    (report.stress?.run.conservation.ok ?? true) &&
+    (report.trials ? report.trials.conservationOk && report.trials.deterministic : true) &&
+    (report.sweep?.deterministic ?? true) &&
+    (report.load?.ok ?? true);
+  return ok ? 0 : 1;
 }
 
 /** `serve`: see dashboard/server.ts. Keeps serving after the audit finishes, until Ctrl+C. */
