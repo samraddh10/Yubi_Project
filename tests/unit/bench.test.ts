@@ -22,7 +22,7 @@ function fakeJudge(): { judge: Judge; asked: JudgeRequest[] } {
 }
 
 describe("bench", () => {
-  it("runs the stress run, trials, the sweep, a load test and an LLM sample, and adds up", async () => {
+  it("runs the stress run, trials on 1 and 2 threads, the sweep, a load test and an LLM sample, and adds up", async () => {
     const out = mkdtempSync(join(tmpdir(), "vaa-bench-"));
     try {
       const { judge, asked } = fakeJudge();
@@ -31,9 +31,10 @@ describe("bench", () => {
         seed: 5,
         trials: 3,
         trialCalls: 90,
+        threads: [1, 2],
         sweepCalls: 200,
         concurrencies: [1, 3],
-        load: { multiples: [100], seconds: 0.3 },
+        load: { multiples: [100], seconds: 0.3, burstMultiple: 1000, burstShape: { baseMultiple: 100, beforeSeconds: 0.1, peakSeconds: 0.1, afterSeconds: 0.1 } },
         outDir: out,
         llmSample: 6,
         judge,
@@ -58,8 +59,20 @@ describe("bench", () => {
       expect(t.callsPerSec.meanCi95.lo).toBeLessThanOrEqual(t.callsPerSec.mean);
       expect(t.callsPerSec.medianCi95.hi).toBeLessThanOrEqual(t.callsPerSec.max);
 
-      expect(r.load!.steps.map((s) => s.name)).toEqual(["100× production"]);
+      const sc = r.scaling!;
+      expect(sc.points.map((p) => [p.threads, p.concurrency, p.runs.length])).toEqual([[2, 4, 3]]);
+      expect(sc.deterministic).toBe(true);
+      expect(sc.points[0]!.sameVerdicts).toBe(true);
+      expect(sc.points[0]!.conservationOk).toBe(true);
+      expect(sc.points[0]!.speedup).toBeCloseTo(sc.points[0]!.callsPerSec.median / t.callsPerSec.median, 10);
+      expect(sc.points[0]!.efficiency).toBeCloseTo(sc.points[0]!.speedup / 2, 10);
+
+      expect(r.load!.steps.map((s) => s.name)).toEqual(["100× production", "burst to 1,000×"]);
       expect(r.load!.ok).toBe(true);
+      // The burst is replayed on the most threads, with the same arrivals.
+      expect(r.loadThreads!.steps.map((s) => s.name)).toEqual(["burst to 1,000× on 2 threads"]);
+      expect(r.loadThreads!.steps[0]!.arrivals).toBe(r.load!.steps[1]!.arrivals);
+      expect(r.loadThreads!.ok).toBe(true);
 
       const l = r.llmSample!;
       expect(l.turns).toBeGreaterThanOrEqual(6);
@@ -74,6 +87,8 @@ describe("bench", () => {
       expect(text).toContain("I1 in every trial: OK; verdicts byte-identical across trials: yes");
       expect(text).toMatch(/calls\/s +[\d,]+ \[[\d,]+–[\d,]+\] +mean [\d,]+ ± [\d,]+ +CV [\d.]+%/);
       expect(text).toContain("verdicts under load identical to a batch run of the same calls: yes");
+      expect(text).toContain("I3: verdicts byte-identical at every thread count: yes");
+      expect(text).toMatch(/2 threads: [\d,]+ calls\/s \[[\d,]+–[\d,]+\], speed-up [\d.]+× \[[\d.]+–[\d.]+\]/);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
@@ -84,7 +99,7 @@ describe("bench", () => {
     try {
       const lines: string[] = [];
       const r = await runBench({ calls: 0, seed: 5, sweepCalls: 0, concurrencies: [1], outDir: out, llmSample: 5, llm: null }, (l) => lines.push(l));
-      expect([r.stress, r.trials, r.sweep, r.load, r.llmSample]).toEqual([null, null, null, null, null]);
+      expect([r.stress, r.trials, r.scaling, r.sweep, r.load, r.loadThreads, r.llmSample]).toEqual([null, null, null, null, null, null, null]);
       expect(lines.join("\n")).toContain("LLM sample skipped: no GROQ_API_KEY");
       expect(formatBench(r)).toMatch(/^Environment: /);
     } finally {
