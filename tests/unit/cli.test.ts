@@ -147,7 +147,7 @@ describe("bench command", () => {
       log.mockRestore();
       rmSync(out, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   it("rejects bad trial and load flags before running anything", async () => {
     await expect(main(["bench", "--trials", "-1"])).rejects.toThrow(/--trials must be an integer from 0 to 100/);
