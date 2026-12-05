@@ -21,6 +21,11 @@ const SCALES: Record<string, number> = { thousand: 1e3, lakh: 1e5, million: 1e6,
 const REPEAT: Record<string, number> = { double: 2, triple: 3 };
 
 const PURE_DIGITS = /^\d+$/;
+/**
+ * Digit groups joined by dots, as some transcripts write card numbers: "5128.4781.7197.6958". The groups after the first
+ * have 3–4 digits and there are at least 8 in all, so a decimal ("10.25", "4.5") is never read as one.
+ */
+const DOTTED_GROUPS = /^\d{2,4}(?:\.\d{3,4})+$/;
 const NUMERIC = /^\d{1,3}(?:,\d{2,3})+(?:\.\d+)?$|^\d+(?:\.\d+)?$/;
 
 function digitWord(w: string): number | undefined {
@@ -46,6 +51,10 @@ interface Unit {
 function unitAt(tokens: readonly Token[], i: number): Unit | null {
   const w = tokens[i]!.w;
   if (PURE_DIGITS.test(w)) return { digits: w, from: i, to: i, weak: false };
+  if (DOTTED_GROUPS.test(w)) {
+    const digits = w.replace(/\./g, "");
+    if (digits.length >= 8) return { digits, from: i, to: i, weak: false };
+  }
   if (!UNIT_WORDS.has(w)) return null;
   const strong = digitWord(w);
   if (strong !== undefined) return { digits: String(strong), from: i, to: i, weak: false };
@@ -292,7 +301,9 @@ export function panSpans(tokens: readonly Token[], runs: readonly DigitRun[] = d
     if (run.digits.length !== 4 || !singleLetter(tokens[run.to + 1])) continue;
     const spelled = [1, 2, 3, 4, 5].every((k) => singleLetter(tokens[run.from - k]));
     if (spelled) out.push({ from: run.from - 5, to: run.to + 1 });
-    else if (/^[a-z]{5}$/.test(tokens[run.from - 1]?.w ?? "")) out.push({ from: run.from - 1, to: run.to + 1 });
+    // Five letters as one word: a PAN's fourth letter names the holder type (P person, C company, …), so a word like
+    // "aapka" in "aapki 6235 i mean…" is not the start of one.
+    else if (/^[a-z]{3}[abcfghljpt][a-z]$/.test(tokens[run.from - 1]?.w ?? "")) out.push({ from: run.from - 1, to: run.to + 1 });
   }
   return out.sort((a, b) => a.from - b.from);
 }
