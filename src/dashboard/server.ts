@@ -112,6 +112,8 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
   const calls = new Map<string, { call: Call; verdict: Verdict; interventions: Intervention[] }>();
   const counters: Counters = { audited: 0, PASS: 0, FAIL: 0, NEEDS_REVIEW: 0, interventions: 0, failByPolicy: zero(), reviewByPolicy: zero(), interventionsByPolicy: zero() };
   const feed: FeedItem[] = [];
+  /** Verdicts in each second of the run, kept whole (the feed keeps only the latest), so a page opened late still draws the full throughput curve. */
+  const perSecond: number[] = [];
   const clients = new Set<ServerResponse>();
   let final: RunReport | null = null;
   let seq = 0;
@@ -136,7 +138,7 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       clients.add(res);
       req.on("close", () => clients.delete(res));
-      send(res, "snapshot", { run, policies, counters, feed, final });
+      send(res, "snapshot", { run, policies, counters, feed, perSecond, final });
       return;
     }
     if (url.pathname === "/api/call") {
@@ -182,6 +184,9 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
         const item: FeedItem = { seq: ++seq, t: Math.round(performance.now() - t0), callId: call.callId, campaign: call.campaign, verdict: v.verdict, fail, review, interventions: out.interventions.length };
         feed.push(item);
         if (feed.length > FEED_KEEP) feed.shift();
+        const second = Math.floor(item.t / 1000);
+        while (perSecond.length <= second) perSecond.push(0);
+        perSecond[second]!++;
         broadcast("verdict", { item, counters });
         // A pause, or at full speed a turn of the event loop (no timer, so no 15.6 ms step on Windows): the audit is
         // synchronous, and without this the server could not answer the page or stream verdicts until it ended.
