@@ -94,7 +94,9 @@ export function CallFeed({
           );
         })}
       </div>
-      <div className="max-h-[520px] min-h-0 flex-1 overflow-auto">
+      {/* relative: the rows' screen-reader-only labels are absolutely positioned; without a positioned box here they
+          escape this scroll area and stretch the page by the full height of the table. */}
+      <div className="relative max-h-[520px] min-h-0 flex-1 overflow-auto">
         {rows.length === 0 ? (
           <Empty>{feed.length ? "No calls match this filter." : "Waiting for the first verdict…"}</Empty>
         ) : (
