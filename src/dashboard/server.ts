@@ -165,8 +165,8 @@ export async function startDashboard(opts: DashboardOptions): Promise<Dashboard>
     t0 = performance.now();
     const result = await runPipeline(opts.sources, {
       concurrency: opts.concurrency,
-      audit: async (call) => {
-        const out = auditCall(call);
+      audit: async (call, input) => {
+        const out = auditCall(call, { input });
         const v = out.verdict;
         calls.set(call.callId, { call, verdict: v, interventions: out.interventions });
         counters.audited++;
