@@ -10,7 +10,8 @@ import type { Call, Finding, Turn } from "../types.ts";
 
 let defaultPolicies: CompiledPolicy[] | undefined;
 
-function tier0Policies(): CompiledPolicy[] {
+/** The catalog's tier-0 policies, compiled once. */
+export function tier0Policies(): CompiledPolicy[] {
   defaultPolicies ??= compileCatalog();
   return defaultPolicies;
 }
