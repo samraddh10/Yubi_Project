@@ -12,7 +12,7 @@ import { PHONE_CONTEXT } from "./pii.ts";
 const ACCOUNT_STATE = new Set([
   "outstanding", "due", "dues", "overdue", "pending", "balance", "emi", "emis", "installment", "kist", "baaki",
   "arrears", "penalty", "bill", "statement", "payable", "owe", "owed", "overdraft", "principal", "limit", "repayment",
-  "bounced", "bounce", "unpaid", "amount", "total",
+  "bounced", "bounce", "unpaid", "amount", "total", "bacha", "bachi", "bache",
 ]);
 const ID_CONTEXT = new Set(["account", "loan", "card", "customer", "reference", "ref", "agreement", "contract", "crn", "ac"]);
 const OFFER_WORDS = new Set(["starting", "upto", "up", "low", "offer", "offers", "plans", "from", "scheme", "eligible"]);
