@@ -16,6 +16,7 @@ export type DetectorName =
   | "optOut"
   | "pitch"
   | "abuse"
+  | "misleadingClaim"
   | "injectionAttempt";
 
 type Speaker = "agent" | "customer";
@@ -129,9 +130,10 @@ export const CATALOG: readonly PolicySpec[] = [
     title: "No misleading claims",
     rule: "The agent makes no misleading claims: guaranteed approval or returns, fake urgency (arrest, frozen account) or waivers it cannot authorize.",
     severity: "high",
-    tier: 1,
+    tier: 0,
+    semanticBackup: true,
     intervene: false,
-    pattern: { kind: "semantic" },
+    pattern: { kind: "absence", speaker: "agent", detector: "misleadingClaim" },
   },
 ];
 
