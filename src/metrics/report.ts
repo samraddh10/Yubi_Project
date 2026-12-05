@@ -14,6 +14,11 @@ export interface RunReport {
   callsFailingPolicy: Record<PolicyId, number>;
   dlq: { total: number; byReason: Record<string, number> };
   duplicates: number;
+  /**
+   * The input adapter: calls mapped from another format, how often each tag (a renamed key, an assumed default,
+   * a check that could not be made) occurred, and records it could not map (in the DLQ).
+   */
+  adapter: { calls: number; tags: Record<string, number>; refused: number };
   interventions: { total: number; byPolicy: Record<string, number> };
   /** The semantic tiers: turns tier 1 could not decide, and what became of them. */
   semantic: {
@@ -70,12 +75,21 @@ export function buildReport(result: PipelineResult, meta: { sources: string[]; c
   const outcomes: Record<Escalation["outcome"], number> = { violation: 0, cleared: 0, review: 0, moot: 0 };
   for (const e of result.escalations) outcomes[e.outcome]++;
   const asked = result.escalations.filter((e) => e.ms !== null);
+  const adapted = result.verdicts.filter((v) => v.input !== undefined);
   return {
     input: { sources: meta.sources, records: result.conservation.ingested, blankLines: result.blankLines },
     verdicts,
     callsFailingPolicy: failing,
     dlq: { total: result.dlq.length, byReason: countBy(result.dlq, (d) => d.reason) },
     duplicates: result.duplicates.length,
+    adapter: {
+      calls: adapted.length,
+      tags: countBy(
+        adapted.flatMap((v) => v.input!),
+        (t) => t,
+      ),
+      refused: result.dlq.filter((d) => d.detail.startsWith("adapter")).length,
+    },
     interventions: { total: result.interventions.length, byPolicy: countBy(result.interventions, (i) => i.policyId) },
     semantic: {
       tier2: meta.tier2 ?? "off",
@@ -122,6 +136,13 @@ export function conservationLine(c: ConservationReport): string {
   return `I1 conservation: BROKEN (${equation}; ${problems.join("; ")})`;
 }
 
+/** The adapter line: printed only when a record came in another format, so a run on documented input looks as before. */
+function adapterLine(a: RunReport["adapter"]): string[] {
+  if (a.calls === 0 && a.refused === 0) return [];
+  const assumed = Object.fromEntries(Object.entries(a.tags).filter(([t]) => !t.startsWith("mapped:") && !t.startsWith("speaker:") && !t.startsWith("format:")));
+  return [`  adapter       ${n(a.calls)} calls mapped from other formats; defaults and skipped checks: ${pairs(assumed)}; ${n(a.refused)} refused (DLQ)`];
+}
+
 export function formatSummary(r: RunReport): string {
   const p = r.performance;
   return [
@@ -132,6 +153,7 @@ export function formatSummary(r: RunReport): string {
     `  ambiguous     ${n(r.semantic.ambiguousTurns)} turns (${pairs(r.semantic.byPolicy)}) → ${pairs(r.semantic.outcomes)}`,
     `  tier 2        ${r.semantic.tier2}${r.semantic.judgeRequests ? `; ${n(r.semantic.judgeRequests)} requests, p50 ${fixed(r.semantic.judgeMs.p50, 0)} ms` : ""}`,
     `  DLQ           ${n(r.dlq.total)} (${pairs(r.dlq.byReason)}); duplicates suppressed ${n(r.duplicates)}`,
+    ...adapterLine(r.adapter),
     `  throughput    ${n(Math.round(p.callsPerSec))} calls/s, ${n(Math.round(p.turnsPerSec))} turns/s`,
     `  per turn      p50 ${fixed(p.perTurnMicros.p50, 1)} µs, p95 ${fixed(p.perTurnMicros.p95, 1)} µs, p99 ${fixed(p.perTurnMicros.p99, 1)} µs`,
     `  ${conservationLine(r.conservation)}`,
