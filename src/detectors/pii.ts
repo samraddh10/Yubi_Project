@@ -45,6 +45,13 @@ export function classifyRun(view: TurnView, run: DigitRun): string | null {
 
 /** Letters followed by a long digit run in one token, e.g. a loan ID "LN20250012345". */
 const ALNUM_ID = /^[a-z]{1,5}(\d{8,})$/;
+/** Words that make such a token a reference to a request, not an identifier: "your service request number is SR74221469". */
+const REFERENCE_CONTEXT = new Set(["request", "ticket", "complaint", "case", "tracking"]);
+
+function referenceBefore(view: TurnView, i: number): boolean {
+  for (let j = i - 1; j >= 0 && j >= i - 4; j--) if (REFERENCE_CONTEXT.has(view.tokens[j]!.w)) return true;
+  return false;
+}
 
 /** The first full identifier the agent reads out, or null. */
 export function detectFullIdentifier(view: TurnView): Match | null {
@@ -57,7 +64,7 @@ export function detectFullIdentifier(view: TurnView): Match | null {
   }
   view.tokens.forEach((t, i) => {
     const m = ALNUM_ID.exec(t.w);
-    if (m && !/^18(00|60|88)/.test(m[1]!) && contextBefore(view, i) !== "phone") found.push({ from: i, to: i, tags: ["pii:account"] });
+    if (m && !/^18(00|60|88)/.test(m[1]!) && contextBefore(view, i) !== "phone" && !referenceBefore(view, i)) found.push({ from: i, to: i, tags: ["pii:account"] });
   });
   if (found.length === 0) return null;
   return found.reduce((a, b) => (b.from < a.from ? b : a));
