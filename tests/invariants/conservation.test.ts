@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { auditCall, runPipeline, type WorkItem } from "../../src/pipeline/auditor.ts";
 import { InMemoryQueue } from "../../src/pipeline/inMemoryQueue.ts";
 import type { Queue } from "../../src/pipeline/queue.ts";
-import { countRecords, generated, sampleSources, source } from "../support/data.ts";
+import { countRecords, foreignLines, generated, sampleSources, source } from "../support/data.ts";
 
 /**
  * I1 Conservation: every ingested record ends in exactly one outcome, so
@@ -49,6 +49,19 @@ describe("I1 conservation", () => {
       }),
       { numRuns: 150 },
     );
+  });
+
+  it("holds with records in other formats: what the adapter maps gets a verdict, what it cannot map reaches the DLQ with a reason", async () => {
+    const foreign = foreignLines();
+    const sources = [...sampleSources(100, 5), source("foreign", [...foreign, ...foreign])];
+    const r = await runPipeline(sources, { concurrency: 4 });
+    expectBalanced(r, countRecords(sources));
+    const refused = r.dlq.filter((d) => d.source === "foreign");
+    expect(refused.length).toBe(10);
+    for (const d of refused) expect(d.detail).toMatch(/^adapter: /);
+    // The second copy of each mapped call is a redelivery of the same content.
+    expect(r.duplicates.filter((d) => d.source === "foreign").length).toBe(foreign.length - 5);
+    expect(r.verdicts.filter((v) => v.input !== undefined).length).toBe(foreign.length - 5);
   });
 
   it("holds when the auditor throws: those calls go to the DLQ and the run goes on", async () => {
